@@ -1,0 +1,256 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register, SessionMessage, ToolSpec } from 'claude-code'
+
+import type { PendingTurn, SummaryItem } from '../types'
+import { RECORD, SCHEMA, SYSTEM, clipAsk, foundFrom, merge, parseFound, planFrom, promptFor, turnText } from './summary'
+
+const PANE = 'decisions'
+const TITLE = 'Decisions'
+const MAIN_TURN_ROWS = 40
+const MODEL = 'haiku'
+const PANE_DECISIONS = 100
+
+const items = atom({ plugin: 'decisions', key: 'items' } as const, [] as SummaryItem[], { shape: 'items-1' })
+const ask = atom({ plugin: 'decisions', key: 'ask' } as const, '')
+const plan = atom({ plugin: 'decisions', key: 'plan' } as const, '')
+const model = atom({ plugin: 'decisions', key: 'model' } as const, '')
+const pending = atom({ plugin: 'decisions', key: 'pending' } as const, [] as PendingTurn[], { shape: 'pending-1' })
+
+const KIND: Record<SummaryItem['kind'], { icon: string; label: string }> = {
+  need: { icon: '🙋', label: 'needs you' },
+  plan: { icon: '⛔', label: 'off plan' },
+  review: { icon: '🔍', label: 'review' },
+  choice: { icon: '🔀', label: 'choice' },
+}
+
+const ICON_WIDTH = 3
+const LABEL_WIDTH = Math.max(...Object.values(KIND).map(kind => kind.label.length)) + 3
+
+const isOpenNeed = (item: SummaryItem) => item.kind === 'need' && !item.isResolved
+
+const RECORD_TOOL: ToolSpec = { name: 'record', title: 'Record decisions', description: RECORD, inputSchema: SCHEMA, isDeferred: false }
+
+const agents = new Map<string, string>()
+
+async function whoOf($: EngineInterface, agentId: string | undefined) {
+  if (agentId === undefined) return ''
+  const agent = agents.get(agentId) ?? (await $.agent.list()).find(one => one.id === agentId)?.description
+
+  return agent || 'subagent'
+}
+
+async function rowsOf($: EngineInterface, query: { agentId?: string; last?: number; after?: string }) {
+  const rows: unknown = await $.session.messages(query)
+
+  return Array.isArray(rows) ? (rows as SessionMessage[]) : []
+}
+
+async function classify($: EngineInterface, turn: string, who: string) {
+  const [list, first, approved] = await Promise.all([read($, items), read($, ask), read($, plan)])
+  const answer = await $.model.complete({
+    model: MODEL,
+    system: SYSTEM,
+    prompt: promptFor(turn, who, list, first, approved),
+    schema: SCHEMA,
+    maxTokens: 2000,
+    timeoutMs: 90_000,
+  })
+  if (!answer.isAnswered) {
+    $.ui.log(`decisions: could not summarize a turn (${answer.reason})`)
+    return
+  }
+  const used = answer.model ?? MODEL
+  await update($, model, () => used, { lasts: 'transcript' })
+  const found = parseFound(answer.text)
+  if (found === null) {
+    $.ui.log('decisions: the summary came back in an unreadable shape')
+    return
+  }
+  if (found.decisions.length + found.needs.length + found.resolved.length === 0) return
+  await update($, items, now => merge(now, found, who), { lasts: 'transcript' })
+}
+
+async function readPending($: EngineInterface) {
+  for (let first = (await read($, pending))[0]; first !== undefined; first = (await read($, pending))[0]) {
+    const done = first.id
+    await classify($, first.turn, first.who)
+    await update($, pending, now => now.filter(one => one.id !== done))
+  }
+}
+
+async function dropRecordTool($: EngineInterface) {
+  if (!(await $.tool.list()).some(tool => tool.name === 'mcp__decisions__record')) return
+  const { dispose } = await $.tool.register(RECORD_TOOL)
+  await dispose()
+}
+
+let queue = Promise.resolve()
+
+function readLater($: EngineInterface) {
+  const done = new Promise<void>(resolve => {
+    $.clock.after(0, () => {
+      queue = queue.then(() => readPending($)).catch(err => $.ui.log(`decisions: could not read a turn (${err})`))
+      void queue.finally(resolve)
+    })
+  })
+  $.session.waitUntil(done, { label: 'decisions summary' })
+}
+
+export const register: Register = (on, options) => {
+  const isHaiku = options.haikuReader === true
+  const turns = new Map<string, { uuid?: string; prompt: string }>()
+  let version = ''
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'decisions',
+      description: 'Show what Claude decided on its own and what it needs from you',
+    })
+    const manifest = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)
+    version = String(JSON.parse(manifest).version ?? '')
+    if (isHaiku) {
+      readLater($)
+      await dropRecordTool($)
+    } else {
+      await $.tool.register(RECORD_TOOL)
+    }
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'decisions' }, async $ => {
+    await $.ui.open({ id: PANE, title: TITLE })
+
+    return { text: 'Decisions pane opened.' }
+  })
+
+  on('agent.spawn', async ($, e, next) => {
+    const spawned = await next(e)
+    if (spawned.agentId !== undefined) agents.set(spawned.agentId, e.description || e.subagentType)
+
+    return spawned
+  })
+
+  if (!isHaiku) {
+    on('tool.call', { tool: 'mcp__decisions__record' }, async ($, e) => {
+      const who = await whoOf($, e.agentId)
+      const list = await update($, items, now => merge(now, foundFrom(e), who), { lasts: 'transcript' })
+      const open = list.filter(isOpenNeed)
+      const result = open.length === 0 ? 'Recorded. No open needs.' : `Recorded. Open needs (id: text):\n${open.map(item => `${item.id}: ${item.text}`).join('\n')}`
+
+      return { result }
+    })
+  }
+
+  if (isHaiku) on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      const last = await rowsOf($, { last: 1 })
+      turns.set(e.turnId, { uuid: last.at(-1)?.uuid, prompt: e.text })
+      if (e.text.trim() !== '') await update($, ask, now => (now === '' ? clipAsk(e.text) : now), { lasts: 'transcript' })
+    } else {
+      turns.set(e.turnId, { prompt: e.text })
+    }
+
+    return next(e)
+  })
+
+  if (isHaiku) on('turn.complete', async ($, e, next) => {
+    const answered = await next(e)
+    const started = turns.get(e.turnId)
+    turns.delete(e.turnId)
+
+    let rows: SessionMessage[]
+    let who = ''
+    if (e.agentId !== undefined) {
+      rows = await rowsOf($, { agentId: e.agentId })
+      who = await whoOf($, e.agentId)
+    } else {
+      rows = await rowsOf($, started?.uuid === undefined ? { last: MAIN_TURN_ROWS } : { after: started.uuid })
+      const approved = planFrom(rows)
+      if (approved !== '') await update($, plan, () => approved, { lasts: 'transcript' })
+    }
+
+    const prompt = started?.prompt ?? ''
+    let turn = turnText(rows, prompt)
+    if (turn === '' && e.agentId !== undefined) turn = turnText([{ role: 'assistant', text: e.answer }], prompt)
+    if (turn !== '') {
+      await update($, pending, now => [...now, { id: (now.at(-1)?.id ?? 0) + 1, turn, who }])
+      readLater($)
+    }
+
+    return answered
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const [list, used] = await Promise.all([read($, items), read($, model)])
+    const open = list.filter(isOpenNeed)
+    const decided = list.filter(item => item.kind !== 'need').length
+    if (e.props.hasSurvey || (open.length === 0 && decided === 0)) return next(e)
+
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const latest = open.at(-1)
+
+    return (
+      <Box>
+        <Text color={open.length > 0 ? 'warning' : 'subtle'}>{`🙋 Needs you: ${open.length}`}</Text>
+        <Text dimColor>{` · Decided: ${decided}${isHaiku ? ` · by ${used || MODEL}` : ''} `}</Text>
+        <Button key="show" label="Show" onPress={() => $.ui.open({ id: PANE, title: TITLE })} />
+        {latest !== undefined && (
+          <Box flexShrink={1}>
+            <Text wrap="truncate-end">{` ${latest.text}`}</Text>
+          </Box>
+        )}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const [list, used] = await Promise.all([read($, items), read($, model)])
+    const open = list.filter(isOpenNeed).reverse()
+    const decided = list.filter(item => item.kind !== 'need').reverse()
+    const settled = list.filter(item => item.kind === 'need' && item.isResolved).reverse().slice(0, 10)
+    const row = (item: SummaryItem, isSettled = false) => (
+      <Box>
+        <Box width={ICON_WIDTH} flexShrink={0}>
+          <Text dimColor={isSettled}>{isSettled ? '✅' : KIND[item.kind].icon}</Text>
+        </Box>
+        <Box width={LABEL_WIDTH} flexShrink={0}>
+          <Text dimColor>{`[${KIND[item.kind].label}]`}</Text>
+        </Box>
+        <Box flexGrow={1} flexShrink={1}>
+          <Text dimColor={isSettled}>{`${item.text}${item.who === '' ? '' : ` — ${item.who}`}`}</Text>
+        </Box>
+      </Box>
+    )
+    const section = (rows: ReturnType<typeof row>[]) => (
+      <Box flexDirection="column" rowGap={1}>
+        {rows}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column" overflowY="scroll">
+        <Text bold>{version === '' ? $.plugin.name : `${$.plugin.name} v${version}`}</Text>
+        <Box columnGap={1}>
+          <Text dimColor>{isHaiku ? `Turns are read by ${used || MODEL}` : 'Recorded by the agent itself · Haiku reading is off'}</Text>
+          <Button
+            key="haiku"
+            label={isHaiku ? 'Turn Haiku off' : 'Turn Haiku on'}
+            onPress={() => $.config.set({ key: 'decisions.haikuReader', value: !isHaiku })}
+          />
+        </Box>
+        <Text> </Text>
+        <Text bold color={open.length > 0 ? 'warning' : undefined}>{`Needs you (${open.length})`}</Text>
+        {open.length === 0 ? <Text dimColor>Nothing right now.</Text> : section(open.map(item => row(item)))}
+        <Text> </Text>
+        <Text bold>{`Decided by Agent (${decided.length})`}</Text>
+        {decided.length === 0 ? <Text dimColor>Nothing yet.</Text> : section(decided.slice(0, PANE_DECISIONS).map(item => row(item)))}
+        {decided.length > PANE_DECISIONS && <Text dimColor>{`Older ${decided.length - PANE_DECISIONS} not shown.`}</Text>}
+        {settled.length > 0 && <Text> </Text>}
+        {settled.length > 0 && <Text bold dimColor>{`Settled (last ${settled.length})`}</Text>}
+        {settled.length > 0 && section(settled.map(item => row(item, true)))}
+      </Box>
+    )
+  })
+}

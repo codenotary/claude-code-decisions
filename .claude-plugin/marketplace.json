@@ -1,0 +1,13 @@
+{
+  "name": "claude-code-decisions",
+  "owner": {
+    "name": "Codenotary"
+  },
+  "description": "The decisions mod for Claude Code",
+  "plugins": [
+    {
+      "name": "decisions",
+      "source": "./"
+    }
+  ]
+}

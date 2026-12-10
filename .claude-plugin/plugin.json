@@ -1,0 +1,20 @@
+{
+  "name": "decisions",
+  "version": "1.0.0",
+  "description": "Keeps in view what Claude and its agents decided on their own and what they need from you",
+  "author": {
+    "name": "Codenotary"
+  },
+  "homepage": "https://github.com/codenotary/claude-code-decisions",
+  "repository": "https://github.com/codenotary/claude-code-decisions",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "haikuReader": {
+      "type": "boolean",
+      "title": "Read turns with Haiku",
+      "description": "On: a small model (Haiku) reads every finished turn and subagent report, one short model call each. Off: the agent records its own decisions through the mod's tool.",
+      "default": true
+    }
+  }
+}
