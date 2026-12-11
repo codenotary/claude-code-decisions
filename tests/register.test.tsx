@@ -368,7 +368,7 @@ function updateMocks(on: On, listed: unknown[], update: string, ran: string[], c
 test('Update installs a newer version from the marketplace and reloads the mod', async ($, on) => {
   const ran: string[] = []
   const commands: string[] = []
-  updateMocks(on, [{ id: 'other@x', scope: 'user' }, { id: 'decisions@claude-code-decisions', scope: 'user' }],
+  updateMocks(on, [{ id: 'other@x', scope: 'user' }, { id: 'decisions@old', scope: 'user', enabled: false }, { id: 'decisions@claude-code-decisions', scope: 'user', enabled: true }],
     '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
@@ -433,5 +433,23 @@ test('Update stops when the marketplace could not be refreshed', async ($, on) =
   await pane.unmount()
 
   expect(ran).toEqual(['claude plugin list --json', 'claude plugin marketplace update claude-code-decisions'])
+  expect(commands).toEqual([])
+})
+
+test('Update does nothing when several enabled installs could be the running one', async ($, on) => {
+  const ran: string[] = []
+  const commands: string[] = []
+  updateMocks(on, [
+    { id: 'decisions@claude-code-decisions', scope: 'user', enabled: true },
+    { id: 'decisions@fork', scope: 'user', enabled: true },
+    { id: 'decisions@old', scope: 'user', enabled: false },
+  ], '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'update' })
+  await pane.unmount()
+
+  expect(ran).toEqual(['claude plugin list --json'])
   expect(commands).toEqual([])
 })

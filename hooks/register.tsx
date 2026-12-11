@@ -84,10 +84,13 @@ async function dropRecordTool($: EngineInterface) {
   await dispose()
 }
 
-type Installed = { id: string; scope?: string }
+type Installed = { id: string; scope?: string; enabled?: boolean }
 
 async function claude($: EngineInterface, ...args: string[]) {
-  return $.process.run(['claude', 'plugin', ...args], { timeoutMs: 180_000 })
+  const ran = await $.process.run(['claude', 'plugin', ...args], { timeoutMs: 180_000 })
+  if (ran.exitCode !== 0) throw new Error((ran.stderr || ran.stdout).trim())
+
+  return ran
 }
 
 async function updateMod($: EngineInterface, running: string) {
@@ -95,16 +98,17 @@ async function updateMod($: EngineInterface, running: string) {
   const loaded = (await $.state.get({ plugin: 'engine', key: 'plugins' })).value ?? []
   const scope = loaded.find(one => one.name === $.plugin.name)?.scope
   const listed = scope === undefined || scope === 'session' ? [] : (JSON.parse((await claude($, 'list', '--json')).stdout) as Installed[])
-  const mine = listed.find(one => one.id.startsWith(`${$.plugin.name}@`) && one.scope === scope)
+  const candidates = listed.filter(one => one.id.startsWith(`${$.plugin.name}@`) && one.scope === scope && one.enabled !== false)
+  const mine = candidates[0]
   if (mine === undefined) {
     $.ui.toast('decisions: this copy was not installed from a marketplace, so there is nothing to update')
     return
   }
-  const refreshed = await claude($, 'marketplace', 'update', mine.id.slice($.plugin.name.length + 1))
-  if (refreshed.exitCode !== 0) {
-    $.ui.toast(`decisions: could not refresh the marketplace (${(refreshed.stderr || refreshed.stdout).trim()})`)
+  if (candidates.length > 1) {
+    $.ui.toast(`decisions: installed from several marketplaces (${candidates.map(one => one.id).join(', ')}); update the right one with claude plugin update`)
     return
   }
+  await claude($, 'marketplace', 'update', mine.id.slice($.plugin.name.length + 1))
   const updated = await claude($, 'update', mine.id, '--json')
   const answer = JSON.parse(updated.stdout.trim().split('\n').at(-1) ?? '') as { outcome?: string; message?: string; oldVersion?: string; newVersion?: string }
   if (answer.outcome !== 'ok') {
