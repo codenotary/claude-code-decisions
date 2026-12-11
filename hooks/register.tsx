@@ -105,6 +105,21 @@ async function publishedVersion($: EngineInterface, repository: unknown) {
   return answer.ok ? String(JSON.parse(answer.text).version ?? '') : ''
 }
 
+let published = ''
+let repository: unknown
+
+function checkPublished($: EngineInterface) {
+  $.clock.after(0, async () => {
+    published = await publishedVersion($, repository).catch(() => '')
+    $.ui.invalidate('ui.render')
+  })
+}
+
+async function openPane($: EngineInterface) {
+  checkPublished($)
+  await $.ui.open({ id: PANE, title: TITLE })
+}
+
 async function claude($: EngineInterface, ...args: string[]) {
   const ran = await $.process.run(['claude', 'plugin', ...args], { timeoutMs: 180_000 })
   if (ran.exitCode !== 0) throw new Error((ran.stderr || ran.stdout).trim())
@@ -155,7 +170,6 @@ export const register: Register = (on, options) => {
   const isHaiku = options.haikuReader === true
   const turns = new Map<string, { uuid?: string; prompt: string }>()
   let version = ''
-  let published = ''
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -164,10 +178,8 @@ export const register: Register = (on, options) => {
     })
     const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
     version = String(manifest.version ?? '')
-    $.clock.after(0, async () => {
-      published = await publishedVersion($, manifest.repository).catch(() => '')
-      $.ui.invalidate('ui.render')
-    })
+    repository = manifest.repository
+    checkPublished($)
     if (isHaiku) {
       readLater($)
       await dropRecordTool($)
@@ -179,7 +191,7 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'decisions' }, async $ => {
-    await $.ui.open({ id: PANE, title: TITLE })
+    await openPane($)
 
     return { text: 'Decisions pane opened.' }
   })
@@ -254,7 +266,7 @@ export const register: Register = (on, options) => {
       <Box>
         <Text color={open.length > 0 ? 'warning' : 'subtle'}>{`🙋 Needs you: ${open.length}`}</Text>
         <Text dimColor>{` · Decided: ${decided}${isHaiku ? ` · by ${used || MODEL}` : ''} `}</Text>
-        <Button key="show" label="Show" onPress={() => $.ui.open({ id: PANE, title: TITLE })} />
+        <Button key="show" label="Show" onPress={() => openPane($)} />
         {latest !== undefined && (
           <Box flexShrink={1}>
             <Text wrap="truncate-end">{` ${latest.text}`}</Text>

@@ -540,3 +540,21 @@ test('a need offers Answer and Explain in the prompt box and Dismiss to settle i
   expect(await pane.find({ key: 'answer-1' })).toBeUndefined()
   await pane.unmount()
 })
+
+test('opening the pane reads the version on GitHub again', async ($, on) => {
+  const github: { published: string | Error } = { published: '1.0.0' }
+  const fetched: string[] = []
+  const clock = publishedMocks(on, github, fetched)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  github.published = '1.1.0'
+  await $.command.run({ command: 'decisions', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  await clock.settle()
+
+  expect(fetched).toHaveLength(2)
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await pane.find({ key: 'update' }))?.props.label).toBe('Update to 1.1.0')
+  await pane.unmount()
+})

@@ -1,6 +1,6 @@
 {
   "name": "decisions",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Keeps in view what Claude and its agents decided on their own and what they need from you",
   "author": {
     "name": "Codenotary"
