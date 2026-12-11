@@ -114,6 +114,11 @@ function checkPublished($: EngineInterface, repository: unknown, found: (version
   })
 }
 
+async function openPane($: EngineInterface, repository: unknown, found: (version: string) => void) {
+  checkPublished($, repository, found)
+  await $.ui.open({ id: PANE, title: TITLE })
+}
+
 async function claude($: EngineInterface, ...args: string[]) {
   const ran = await $.process.run(['claude', 'plugin', ...args], { timeoutMs: 180_000 })
   if (ran.exitCode !== 0) throw new Error((ran.stderr || ran.stdout).trim())
@@ -166,9 +171,8 @@ export const register: Register = (on, options) => {
   let version = ''
   let published = ''
   let repository: unknown
-  let checks = 0
-  const keep = (check: number) => (found: string) => {
-    if (check === checks) published = found
+  const keep = (found: string) => {
+    published = found
   }
 
   on('session.start', async ($, e, next) => {
@@ -179,7 +183,7 @@ export const register: Register = (on, options) => {
     const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
     version = String(manifest.version ?? '')
     repository = manifest.repository
-    checkPublished($, repository, keep(++checks))
+    checkPublished($, repository, keep)
     if (isHaiku) {
       readLater($)
       await dropRecordTool($)
@@ -191,8 +195,7 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'decisions' }, async $ => {
-    checkPublished($, repository, keep(++checks))
-    await $.ui.open({ id: PANE, title: TITLE })
+    await openPane($, repository, keep)
 
     return { text: 'Decisions pane opened.' }
   })
@@ -267,14 +270,7 @@ export const register: Register = (on, options) => {
       <Box>
         <Text color={open.length > 0 ? 'warning' : 'subtle'}>{`🙋 Needs you: ${open.length}`}</Text>
         <Text dimColor>{` · Decided: ${decided}${isHaiku ? ` · by ${used || MODEL}` : ''} `}</Text>
-        <Button
-          key="show"
-          label="Show"
-          onPress={() => {
-            checkPublished($, repository, keep(++checks))
-            return $.ui.open({ id: PANE, title: TITLE })
-          }}
-        />
+        <Button key="show" label="Show" onPress={() => openPane($, repository, keep)} />
         {latest !== undefined && (
           <Box flexShrink={1}>
             <Text wrap="truncate-end">{` ${latest.text}`}</Text>
