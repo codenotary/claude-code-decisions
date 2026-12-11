@@ -102,7 +102,21 @@ async function publishedVersion($: EngineInterface, repository: unknown) {
   const url = `${repository.replace('https://github.com/', 'https://raw.githubusercontent.com/').replace(/\.git$/, '')}/HEAD/.claude-plugin/plugin.json`
   const answer = await $.http.fetch(url, { timeoutMs: 10_000 })
 
-  return answer.ok ? String(JSON.parse(answer.text).version ?? '') : ''
+  return answer.ok ? String(JSON.parse(answer.text).version ?? '') : undefined
+}
+
+function checkPublished($: EngineInterface, repository: unknown, found: (version: string) => void) {
+  $.clock.after(0, async () => {
+    const version = await publishedVersion($, repository).catch(() => undefined)
+    if (version === undefined) return
+    found(version)
+    $.ui.invalidate('ui.render')
+  })
+}
+
+async function openPane($: EngineInterface, repository: unknown, found: (version: string) => void) {
+  checkPublished($, repository, found)
+  await $.ui.open({ id: PANE, title: TITLE })
 }
 
 async function claude($: EngineInterface, ...args: string[]) {
@@ -156,6 +170,10 @@ export const register: Register = (on, options) => {
   const turns = new Map<string, { uuid?: string; prompt: string }>()
   let version = ''
   let published = ''
+  let repository: unknown
+  const keep = (found: string) => {
+    published = found
+  }
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -164,10 +182,8 @@ export const register: Register = (on, options) => {
     })
     const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
     version = String(manifest.version ?? '')
-    $.clock.after(0, async () => {
-      published = await publishedVersion($, manifest.repository).catch(() => '')
-      $.ui.invalidate('ui.render')
-    })
+    repository = manifest.repository
+    checkPublished($, repository, keep)
     if (isHaiku) {
       readLater($)
       await dropRecordTool($)
@@ -179,7 +195,7 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'decisions' }, async $ => {
-    await $.ui.open({ id: PANE, title: TITLE })
+    await openPane($, repository, keep)
 
     return { text: 'Decisions pane opened.' }
   })
@@ -254,7 +270,7 @@ export const register: Register = (on, options) => {
       <Box>
         <Text color={open.length > 0 ? 'warning' : 'subtle'}>{`🙋 Needs you: ${open.length}`}</Text>
         <Text dimColor>{` · Decided: ${decided}${isHaiku ? ` · by ${used || MODEL}` : ''} `}</Text>
-        <Button key="show" label="Show" onPress={() => $.ui.open({ id: PANE, title: TITLE })} />
+        <Button key="show" label="Show" onPress={() => openPane($, repository, keep)} />
         {latest !== undefined && (
           <Box flexShrink={1}>
             <Text wrap="truncate-end">{` ${latest.text}`}</Text>
