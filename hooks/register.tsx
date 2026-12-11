@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionMessage, ToolSpec } from 'claude-code'
 
 import type { PendingTurn, SummaryItem } from '../types'
-import { RECORD, SCHEMA, SYSTEM, clipAsk, foundFrom, merge, parseFound, planFrom, promptFor, turnText } from './summary'
+import { RECORD, SCHEMA, SYSTEM, clipAsk, foundFrom, isOpenNeed, merge, parseFound, planFrom, promptFor, turnText } from './summary'
 
 const PANE = 'decisions'
 const TITLE = 'Decisions'
@@ -26,8 +26,11 @@ const KIND: Record<SummaryItem['kind'], { icon: string; label: string }> = {
 const ICON_WIDTH = 3
 const LABEL_WIDTH = Math.max(...Object.values(KIND).map(kind => kind.label.length)) + 3
 
-const isOpenNeed = (item: SummaryItem) => item.kind === 'need' && !item.isResolved
-const quote = (item: SummaryItem) => `> ${item.text}\n`
+async function appendQuote($: EngineInterface, item: SummaryItem, after = '') {
+  const { text } = await $.prompt.read()
+  const lead = text === '' || text.endsWith('\n') ? '' : '\n'
+  await $.prompt.fill({ text: `${lead}> ${item.text}\n${after}`, mode: 'append' })
+}
 
 const RECORD_TOOL: ToolSpec = { name: 'record', title: 'Record decisions', description: RECORD, inputSchema: SCHEMA, isDeferred: false }
 
@@ -279,8 +282,8 @@ export const register: Register = (on, options) => {
           <Text dimColor={isSettled}>{`${item.text}${item.who === '' ? '' : ` — ${item.who}`}`}</Text>
           {isOpenNeed(item) && (
             <Box columnGap={1}>
-              <Button key={`answer-${item.id}`} label="Answer" onPress={() => $.prompt.fill({ text: quote(item), mode: 'append' })} />
-              <Button key={`explain-${item.id}`} label="Explain" onPress={() => $.prompt.fill({ text: `${quote(item)}Explain what you mean.`, mode: 'append' })} />
+              <Button key={`answer-${item.id}`} label="Answer" onPress={() => appendQuote($, item)} />
+              <Button key={`explain-${item.id}`} label="Explain" onPress={() => appendQuote($, item, 'Explain what you mean.')} />
               <Button
                 key={`dismiss-${item.id}`}
                 label="Dismiss"

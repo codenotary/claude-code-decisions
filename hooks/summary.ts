@@ -123,8 +123,10 @@ export function clipAsk(text: string): string {
   return clip(text, MAX_ASK_CHARS)
 }
 
+export const isOpenNeed = (item: SummaryItem) => item.kind === 'need' && !item.isResolved
+
 export function promptFor(turn: string, who: string, items: readonly SummaryItem[], ask: string, plan: string): string {
-  const open = items.filter(item => item.kind === 'need' && !item.isResolved)
+  const open = items.filter(isOpenNeed)
   const recent = items.filter(item => item.kind !== 'need').slice(-RECENT_DECISIONS)
 
   return [

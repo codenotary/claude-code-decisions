@@ -513,8 +513,11 @@ test('an open pane shows the Update button once GitHub answers', async ($, on) =
 test('a need offers Answer and Explain in the prompt box and Dismiss to settle it', async ($, on) => {
   const clock = engine(on, [{ decisions: [], needs: [{ text: 'Add the Stripe key to .env' }], resolved: [] }], [])
   const filled: { text: string; mode?: string }[] = []
+  let draft = ''
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
   on('prompt.fill', (_, e) => {
     filled.push({ text: e.text, mode: e.mode })
+    draft += e.text
     return { isFilled: true }
   })
 
@@ -524,9 +527,11 @@ test('a need offers Answer and Explain in the prompt box and Dismiss to settle i
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await pane.press({ key: 'answer-1' })
   await pane.press({ key: 'explain-1' })
+  await pane.press({ key: 'answer-1' })
   expect(filled).toEqual([
     { text: '> Add the Stripe key to .env\n', mode: 'append' },
     { text: '> Add the Stripe key to .env\nExplain what you mean.', mode: 'append' },
+    { text: '\n> Add the Stripe key to .env\n', mode: 'append' },
   ])
 
   await pane.press({ key: 'dismiss-1' })
