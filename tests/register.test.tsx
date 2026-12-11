@@ -558,3 +558,46 @@ test('opening the pane reads the version on GitHub again', async ($, on) => {
   expect((await pane.find({ key: 'update' }))?.props.label).toBe('Update to 1.1.0')
   await pane.unmount()
 })
+
+test('a failed check keeps the Update button an earlier check found', async ($, on) => {
+  const github: { published: string | Error } = { published: '1.1.0' }
+  const clock = publishedMocks(on, github)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  github.published = new Error('offline')
+  await $.command.run({ command: 'decisions', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  await clock.settle()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await pane.find({ key: 'update' }))?.props.label).toBe('Update to 1.1.0')
+  await pane.unmount()
+})
+
+test('an answer that arrives after a newer check is dropped', async ($, on) => {
+  const clock = mock.clock(on)
+  let releaseFirst: (() => void) | undefined
+  let calls = 0
+  on('command.register', () => ({ value: { command: 'decisions' } }))
+  on('fs.read', () => ({ value: JSON.stringify({ name: 'decisions', version: '1.0.0', repository: REPO }) }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('http.fetch', () => {
+    calls += 1
+    const answer = (version: string) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ version }) } })
+    if (calls === 1) return new Promise(resolve => (releaseFirst = () => resolve(answer('0.9.0'))))
+    return answer('1.1.0')
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(0)
+  await $.command.run({ command: 'decisions', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  await clock.settle()
+  releaseFirst?.()
+  await clock.settle()
+
+  expect(calls).toBe(2)
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await pane.find({ key: 'update' }))?.props.label).toBe('Update to 1.1.0')
+  await pane.unmount()
+})
