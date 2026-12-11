@@ -44,6 +44,8 @@ Or in a Claude Code session:
 
 New sessions load the mod on start. A session that is already open loads it after `/reload-plugins`. Then run `/decisions` to open the pane.
 
+The install says that one option is not set yet. That option is **Read turns with Haiku**, and it is on until you change it, so there is nothing to configure.
+
 ## Update
 
 Claude Code does not update plugins from this marketplace on its own until you turn it on: run `/plugin`, open the **Marketplaces** tab, select `claude-code-decisions` and turn on auto-update. To update now instead:
