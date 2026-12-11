@@ -509,3 +509,34 @@ test('an open pane shows the Update button once GitHub answers', async ($, on) =
   expect((await pane.find({ key: 'update' }))?.props.label).toBe('Update to 1.1.0')
   await pane.unmount()
 })
+
+test('a need offers Answer and Explain in the prompt box and Dismiss to settle it', async ($, on) => {
+  const clock = engine(on, [{ decisions: [], needs: [{ text: 'Add the Stripe key to .env' }], resolved: [] }], [])
+  const filled: { text: string; mode?: string }[] = []
+  let draft = ''
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
+  on('prompt.fill', (_, e) => {
+    filled.push({ text: e.text, mode: e.mode })
+    draft += e.text
+    return { isFilled: true }
+  })
+
+  await turn($, 't1')
+  await clock.settle()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'answer-1' })
+  await pane.press({ key: 'explain-1' })
+  await pane.press({ key: 'answer-1' })
+  expect(filled).toEqual([
+    { text: '> Add the Stripe key to .env\n', mode: 'append' },
+    { text: '> Add the Stripe key to .env\nExplain what you mean.', mode: 'append' },
+    { text: '\n> Add the Stripe key to .env\n', mode: 'append' },
+  ])
+
+  await pane.press({ key: 'dismiss-1' })
+  expect((await pane.find({ type: 'Text', text: /^Needs you/ }))?.text).toBe('Needs you (0)')
+  expect((await pane.find({ type: 'Text', text: /Settled/ }))?.text).toBe('Settled (last 1)')
+  expect(await pane.find({ key: 'answer-1' })).toBeUndefined()
+  await pane.unmount()
+})
