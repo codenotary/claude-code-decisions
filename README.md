@@ -55,7 +55,7 @@ claude plugin marketplace update claude-code-decisions
 claude plugin update decisions@claude-code-decisions
 ```
 
-Then run `/reload-plugins` in open sessions.
+Then run `/reload-plugins` in open sessions. Once a session starts, the mod reads `.claude-plugin/plugin.json` from this repository's default branch on GitHub; when its version is newer than the one the session runs, an **Update to …** button next to the version at the top of the pane does all three.
 
 ## Develop
 

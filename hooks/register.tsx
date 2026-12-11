@@ -84,6 +84,57 @@ async function dropRecordTool($: EngineInterface) {
   await dispose()
 }
 
+type Installed = { id: string; scope?: string; enabled?: boolean }
+
+const isNewer = (version: string, than: string) => {
+  const [mine, theirs] = [version, than].map(one => one.split('.').map(Number)) as [number[], number[]]
+  const at = mine.findIndex((part, i) => part !== (theirs[i] ?? 0))
+
+  return at >= 0 && (mine[at] ?? 0) > (theirs[at] ?? 0)
+}
+
+async function publishedVersion($: EngineInterface, repository: unknown) {
+  if (typeof repository !== 'string' || !repository.startsWith('https://github.com/')) return ''
+  const url = `${repository.replace('https://github.com/', 'https://raw.githubusercontent.com/').replace(/\.git$/, '')}/HEAD/.claude-plugin/plugin.json`
+  const answer = await $.http.fetch(url, { timeoutMs: 10_000 })
+
+  return answer.ok ? String(JSON.parse(answer.text).version ?? '') : ''
+}
+
+async function claude($: EngineInterface, ...args: string[]) {
+  const ran = await $.process.run(['claude', 'plugin', ...args], { timeoutMs: 180_000 })
+  if (ran.exitCode !== 0) throw new Error((ran.stderr || ran.stdout).trim())
+
+  return ran
+}
+
+async function updateMod($: EngineInterface, running: string) {
+  $.ui.toast('decisions: looking for a new version…')
+  const loaded = (await $.state.get({ plugin: 'engine', key: 'plugins' })).value ?? []
+  const scope = loaded.find(one => one.name === $.plugin.name)?.scope
+  const listed = scope === undefined || scope === 'session' ? [] : (JSON.parse((await claude($, 'list', '--json')).stdout) as Installed[])
+  const candidates = listed.filter(one => one.id.startsWith(`${$.plugin.name}@`) && one.scope === scope && one.enabled !== false)
+  const mine = candidates[0]
+  if (mine === undefined) {
+    $.ui.toast('decisions: this copy was not installed from a marketplace, so there is nothing to update')
+    return
+  }
+  if (candidates.length > 1) {
+    $.ui.toast(`decisions: installed from several marketplaces (${candidates.map(one => one.id).join(', ')}); update the right one with claude plugin update`)
+    return
+  }
+  await claude($, 'marketplace', 'update', mine.id.slice($.plugin.name.length + 1))
+  const updated = await claude($, 'update', mine.id, '--json')
+  const answer = JSON.parse(updated.stdout.trim().split('\n').at(-1) ?? '') as { outcome?: string; message?: string; oldVersion?: string; newVersion?: string }
+  if (answer.outcome !== 'ok') throw new Error(answer.message)
+  if (answer.newVersion === running) {
+    $.ui.toast(`decisions: ${answer.message}`)
+    return
+  }
+  $.ui.toast(`decisions: version ${answer.newVersion} is installed, reloading`)
+  await $.command.run({ command: 'reload-plugins' })
+}
+
 let queue = Promise.resolve()
 
 function readLater($: EngineInterface) {
@@ -100,14 +151,19 @@ export const register: Register = (on, options) => {
   const isHaiku = options.haikuReader === true
   const turns = new Map<string, { uuid?: string; prompt: string }>()
   let version = ''
+  let published = ''
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'decisions',
       description: 'Show what Claude decided on its own and what it needs from you',
     })
-    const manifest = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)
-    version = String(JSON.parse(manifest).version ?? '')
+    const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
+    version = String(manifest.version ?? '')
+    $.clock.after(0, async () => {
+      published = await publishedVersion($, manifest.repository).catch(() => '')
+      $.ui.invalidate('ui.render')
+    })
     if (isHaiku) {
       readLater($)
       await dropRecordTool($)
@@ -231,7 +287,12 @@ export const register: Register = (on, options) => {
 
     return (
       <Box flexDirection="column" overflowY="scroll">
-        <Text bold>{version === '' ? $.plugin.name : `${$.plugin.name} v${version}`}</Text>
+        <Box columnGap={1}>
+          <Text bold>{version === '' ? $.plugin.name : `${$.plugin.name} v${version}`}</Text>
+          {isNewer(published, version) && (
+            <Button key="update" label={`Update to ${published}`} onPress={() => updateMod($, version).catch(() => $.ui.toast('decisions: the update failed'))} />
+          )}
+        </Box>
         <Box columnGap={1}>
           <Text dimColor>{isHaiku ? `Turns are read by ${used || MODEL}` : 'Recorded by the agent itself · Haiku reading is off'}</Text>
           <Button

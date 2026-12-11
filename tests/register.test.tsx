@@ -345,3 +345,167 @@ test('with Haiku reading on, a record tool left from the other mode is taken off
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   expect(registered).toEqual(['record'])
 })
+
+const REPO = 'https://github.com/codenotary/claude-code-decisions'
+
+function publishedMocks(on: On, github: { published: string | Error }, fetched: string[] = []) {
+  const clock = mock.clock(on)
+  on('command.register', () => ({ value: { command: 'decisions' } }))
+  on('fs.read', () => ({ value: JSON.stringify({ name: 'decisions', version: '1.0.0', repository: REPO }) }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('http.fetch', (_, e) => {
+    fetched.push(e.url)
+    if (github.published instanceof Error) throw github.published
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ name: 'decisions', version: github.published }) } }
+  })
+
+  return clock
+}
+
+function updateMocks(on: On, listed: unknown[], update: string, ran: string[], commands: string[], loaded: { scope: string }, refreshExit = 0, toasts: string[] = []) {
+  const clock = publishedMocks(on, { published: '1.1.0' })
+  on('state.get', { plugin: 'engine', key: 'plugins' }, () => ({
+    value: { value: [{ name: 'decisions', scope: loaded.scope, state: 'enabled' }], version: 1 },
+  }))
+  on('process.run', (_, e) => {
+    ran.push(e.argv.join(' '))
+    const stdout = e.argv[2] === 'list' ? JSON.stringify(listed) : e.argv[2] === 'update' ? update : ''
+    const exitCode = e.argv[2] === 'marketplace' ? refreshExit : 0
+    return { value: { exitCode, stdout, stderr: exitCode === 0 ? '' : 'network down', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('command.run', (_, e) => {
+    commands.push(e.command)
+    return { text: '' }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+
+  return clock
+}
+
+test('Update installs a newer version from the marketplace and reloads the mod', async ($, on) => {
+  const ran: string[] = []
+  const commands: string[] = []
+  const clock = updateMocks(on, [{ id: 'other@x', scope: 'user' }, { id: 'decisions@old', scope: 'user', enabled: false }, { id: 'decisions@claude-code-decisions', scope: 'user', enabled: true }],
+    '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'update' })
+  await pane.unmount()
+
+  expect(ran).toEqual([
+    'claude plugin list --json',
+    'claude plugin marketplace update claude-code-decisions',
+    'claude plugin update decisions@claude-code-decisions --json',
+  ])
+  expect(commands).toEqual(['reload-plugins'])
+})
+
+test('Update reloads nothing when the version is already the latest or the copy is loaded with --plugin-dir', async ($, on) => {
+  const ran: string[] = []
+  const commands: string[] = []
+  const loaded = { scope: 'user' }
+  const clock = updateMocks(on, [{ id: 'decisions@decisions-local', scope: 'user' }],
+    '{"outcome":"ok","message":"decisions is already at the latest version (1.0.0).","oldVersion":"1.0.0","newVersion":"1.0.0"}', ran, commands, loaded)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'update' })
+  loaded.scope = 'session'
+  await pane.press({ key: 'update' })
+  await pane.unmount()
+
+  expect(ran).toEqual([
+    'claude plugin list --json',
+    'claude plugin marketplace update decisions-local',
+    'claude plugin update decisions@decisions-local --json',
+  ])
+  expect(commands).toEqual([])
+})
+
+test('Update reloads a session whose install another session already moved to a newer version', async ($, on) => {
+  const ran: string[] = []
+  const commands: string[] = []
+  const clock = updateMocks(on, [{ id: 'decisions@claude-code-decisions', scope: 'user' }],
+    '{"outcome":"ok","message":"decisions is already at the latest version (1.1.0).","oldVersion":"1.1.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'update' })
+  await pane.unmount()
+
+  expect(ran.at(-1)).toBe('claude plugin update decisions@claude-code-decisions --json')
+  expect(commands).toEqual(['reload-plugins'])
+})
+
+test('Update stops when the marketplace could not be refreshed and says only that it failed', async ($, on) => {
+  const ran: string[] = []
+  const commands: string[] = []
+  const toasts: string[] = []
+  const clock = updateMocks(on, [{ id: 'decisions@claude-code-decisions', scope: 'user' }],
+    '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' }, 1, toasts)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'update' })
+  await pane.unmount()
+
+  expect(ran).toEqual(['claude plugin list --json', 'claude plugin marketplace update claude-code-decisions'])
+  expect(commands).toEqual([])
+  expect(toasts.at(-1)).toBe('decisions: the update failed')
+})
+
+test('Update does nothing when several enabled installs could be the running one', async ($, on) => {
+  const ran: string[] = []
+  const commands: string[] = []
+  const clock = updateMocks(on, [
+    { id: 'decisions@claude-code-decisions', scope: 'user', enabled: true },
+    { id: 'decisions@fork', scope: 'user', enabled: true },
+    { id: 'decisions@old', scope: 'user', enabled: false },
+  ], '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'update' })
+  await pane.unmount()
+
+  expect(ran).toEqual(['claude plugin list --json'])
+  expect(commands).toEqual([])
+})
+
+test('the Update button shows only when the version on GitHub is newer than the running one', async ($, on) => {
+  const github: { published: string | Error } = { published: '' }
+  const fetched: string[] = []
+  const clock = publishedMocks(on, github, fetched)
+  const cases: [string | Error, string | undefined][] = [['1.1.0', 'Update to 1.1.0'], ['1.0.0', undefined], ['0.9.9', undefined], ['1.0', undefined], [new Error('offline'), undefined]]
+  for (const [published, label] of cases) {
+    github.published = published
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await clock.settle()
+
+    const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await pane.find({ key: 'update' }))?.props.label).toBe(label)
+    await pane.unmount()
+  }
+  expect(new Set(fetched)).toEqual(new Set(['https://raw.githubusercontent.com/codenotary/claude-code-decisions/HEAD/.claude-plugin/plugin.json']))
+  expect(fetched).toHaveLength(cases.length)
+})
+
+test('an open pane shows the Update button once GitHub answers', async ($, on) => {
+  const clock = publishedMocks(on, { published: '1.1.0' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ key: 'update' })).toBeUndefined()
+  await clock.settle()
+  expect((await pane.find({ key: 'update' }))?.props.label).toBe('Update to 1.1.0')
+  await pane.unmount()
+})
