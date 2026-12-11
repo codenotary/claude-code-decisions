@@ -509,3 +509,29 @@ test('an open pane shows the Update button once GitHub answers', async ($, on) =
   expect((await pane.find({ key: 'update' }))?.props.label).toBe('Update to 1.1.0')
   await pane.unmount()
 })
+
+test('system reminders the host adds to a prompt reach neither the saved request nor the turn text', async ($, on) => {
+  const prompts: string[] = []
+  const clock = mock.clock(on)
+  const reminder = '<system-reminder>\nThe user started this session without choosing a project folder.\n</system-reminder>\n'
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('session.messages', () => ({
+    value: [
+      { role: 'user', text: `${reminder}Fix the cart total`, toolUses: [], uuid: 'u1' },
+      { role: 'assistant', text: 'I skipped the coupon step.', toolUses: [], uuid: 'u2' },
+    ],
+  }))
+  on('model.complete', (_, e) => {
+    prompts.push(String(e.prompt))
+    return { value: { isAnswered: true, text: '{"decisions":[],"needs":[],"resolved":[]}', usage: USAGE } }
+  })
+
+  await $.turn.start({ turnId: 't1', text: `${reminder}Fix the cart total` })
+  await $.turn.complete({ turnId: 't1', answer: '', durationMs: 10, isAborted: false, reason: 'answer' })
+  await clock.settle()
+
+  expect(prompts[0]).toContain("The developer's first request in this session:\nFix the cart total")
+  expect(prompts[0]).toContain('DEVELOPER: Fix the cart total')
+  expect(prompts[0]).not.toContain('system-reminder')
+})

@@ -95,16 +95,19 @@ export function planFrom(rows: readonly Row[]): string {
   return plans.length === 0 ? '' : clip(plans.at(-1)!, MAX_PLAN_CHARS)
 }
 
+const spoken = (text: string) => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim()
+
 export function turnText(rows: readonly Row[], prompt: string): string {
   const lines = rows
     .filter(row => !(row.role === 'user' && (row.toolResults?.length ?? 0) > 0))
     .flatMap(row => {
-      const said = row.text.trim() === '' ? [] : [`${row.role === 'user' ? 'DEVELOPER' : 'AGENT'}: ${row.text.trim()}`]
+      const text = spoken(row.text)
+      const said = text === '' ? [] : [`${row.role === 'user' ? 'DEVELOPER' : 'AGENT'}: ${text}`]
       const ran = row.role === 'assistant' && (row.toolUses?.length ?? 0) > 0 ? [`AGENT RAN: ${row.toolUses!.map(toolLine).join('; ')}`] : []
       return [...said, ...ran]
     })
   if (!lines.some(line => line.startsWith('AGENT: '))) return ''
-  const opening = prompt.trim()
+  const opening = spoken(prompt)
   if (opening !== '' && !lines.some(line => line === `DEVELOPER: ${opening}`)) {
     lines.unshift(`DEVELOPER: ${opening}`)
   }
@@ -120,7 +123,7 @@ export function clip(text: string, max: number): string {
 }
 
 export function clipAsk(text: string): string {
-  return clip(text, MAX_ASK_CHARS)
+  return clip(spoken(text), MAX_ASK_CHARS)
 }
 
 export function promptFor(turn: string, who: string, items: readonly SummaryItem[], ask: string, plan: string): string {
