@@ -406,3 +406,18 @@ test('Update reloads nothing when the version is already the latest or the copy 
   ])
   expect(commands).toEqual([])
 })
+
+test('Update reloads a session whose install another session already moved to a newer version', async ($, on) => {
+  const ran: string[] = []
+  const commands: string[] = []
+  updateMocks(on, root => [{ id: 'decisions@claude-code-decisions', installPath: `${root.slice(0, root.lastIndexOf('/'))}/1.1.0` }],
+    '{"outcome":"ok","message":"decisions is already at the latest version (1.1.0).","oldVersion":"1.1.0","newVersion":"1.1.0"}', ran, commands)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'update' })
+  await pane.unmount()
+
+  expect(ran.at(-1)).toBe('claude plugin update decisions@claude-code-decisions --json')
+  expect(commands).toEqual(['reload-plugins'])
+})
