@@ -86,6 +86,21 @@ async function dropRecordTool($: EngineInterface) {
 
 type Installed = { id: string; scope?: string; enabled?: boolean }
 
+const isNewer = (version: string, than: string) => {
+  const [mine, theirs] = [version, than].map(one => one.split('.').map(Number)) as [number[], number[]]
+  const at = mine.findIndex((part, i) => part !== (theirs[i] ?? 0))
+
+  return at >= 0 && (mine[at] ?? 0) > (theirs[at] ?? 0)
+}
+
+async function publishedVersion($: EngineInterface, repository: unknown) {
+  if (typeof repository !== 'string' || !repository.startsWith('https://github.com/')) return ''
+  const url = `${repository.replace('https://github.com/', 'https://raw.githubusercontent.com/').replace(/\.git$/, '')}/HEAD/.claude-plugin/plugin.json`
+  const answer = await $.http.fetch(url, { timeoutMs: 10_000 })
+
+  return answer.ok ? String(JSON.parse(answer.text).version ?? '') : ''
+}
+
 async function claude($: EngineInterface, ...args: string[]) {
   const ran = await $.process.run(['claude', 'plugin', ...args], { timeoutMs: 180_000 })
   if (ran.exitCode !== 0) throw new Error((ran.stderr || ran.stdout).trim())
@@ -139,14 +154,19 @@ export const register: Register = (on, options) => {
   const isHaiku = options.haikuReader === true
   const turns = new Map<string, { uuid?: string; prompt: string }>()
   let version = ''
+  let published = ''
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'decisions',
       description: 'Show what Claude decided on its own and what it needs from you',
     })
-    const manifest = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)
-    version = String(JSON.parse(manifest).version ?? '')
+    const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
+    version = String(manifest.version ?? '')
+    $.clock.after(0, async () => {
+      published = await publishedVersion($, manifest.repository).catch(() => '')
+      $.ui.invalidate('ui.render')
+    })
     if (isHaiku) {
       readLater($)
       await dropRecordTool($)
@@ -272,7 +292,9 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column" overflowY="scroll">
         <Box columnGap={1}>
           <Text bold>{version === '' ? $.plugin.name : `${$.plugin.name} v${version}`}</Text>
-          <Button key="update" label="Update" onPress={() => updateMod($, version).catch(err => $.ui.toast(`decisions: could not update (${err})`))} />
+          {isNewer(published, version) && (
+            <Button key="update" label={`Update to ${published}`} onPress={() => updateMod($, version).catch(err => $.ui.toast(`decisions: could not update (${err})`))} />
+          )}
         </Box>
         <Box columnGap={1}>
           <Text dimColor>{isHaiku ? `Turns are read by ${used || MODEL}` : 'Recorded by the agent itself · Haiku reading is off'}</Text>
