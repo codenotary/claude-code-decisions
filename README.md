@@ -55,7 +55,7 @@ claude plugin marketplace update claude-code-decisions
 claude plugin update decisions@claude-code-decisions
 ```
 
-Then run `/reload-plugins` in open sessions.
+Then run `/reload-plugins` in open sessions. The **Update** button next to the version at the top of the pane does all three.
 
 ## Develop
 

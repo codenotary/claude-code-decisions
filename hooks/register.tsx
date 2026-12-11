@@ -84,6 +84,35 @@ async function dropRecordTool($: EngineInterface) {
   await dispose()
 }
 
+type Installed = { id: string; installPath?: string; readFromFolder?: string }
+
+async function claude($: EngineInterface, ...args: string[]) {
+  return $.process.run(['claude', 'plugin', ...args], { timeoutMs: 180_000 })
+}
+
+async function updateMod($: EngineInterface) {
+  $.ui.toast('decisions: looking for a new version…')
+  const listed = JSON.parse((await claude($, 'list', '--json')).stdout) as Installed[]
+  const mine = listed.find(one => one.id.startsWith(`${$.plugin.name}@`) && [one.installPath, one.readFromFolder].includes($.plugin.root))
+  if (mine === undefined) {
+    $.ui.toast('decisions: this copy was not installed from a marketplace, so there is nothing to update')
+    return
+  }
+  await claude($, 'marketplace', 'update', mine.id.slice($.plugin.name.length + 1))
+  const updated = await claude($, 'update', mine.id, '--json')
+  const answer = JSON.parse(updated.stdout.trim().split('\n').at(-1) ?? '') as { outcome?: string; message?: string; oldVersion?: string; newVersion?: string }
+  if (answer.outcome !== 'ok') {
+    $.ui.toast(`decisions: could not update (${answer.message ?? updated.stderr.trim()})`)
+    return
+  }
+  if (answer.oldVersion === answer.newVersion) {
+    $.ui.toast(`decisions: ${answer.message}`)
+    return
+  }
+  $.ui.toast(`decisions: updated to ${answer.newVersion}, reloading`)
+  await $.command.run({ command: 'reload-plugins' })
+}
+
 let queue = Promise.resolve()
 
 function readLater($: EngineInterface) {
@@ -231,7 +260,10 @@ export const register: Register = (on, options) => {
 
     return (
       <Box flexDirection="column" overflowY="scroll">
-        <Text bold>{version === '' ? $.plugin.name : `${$.plugin.name} v${version}`}</Text>
+        <Box columnGap={1}>
+          <Text bold>{version === '' ? $.plugin.name : `${$.plugin.name} v${version}`}</Text>
+          <Button key="update" label="Update" onPress={() => updateMod($).catch(err => $.ui.toast(`decisions: could not update (${err})`))} />
+        </Box>
         <Box columnGap={1}>
           <Text dimColor>{isHaiku ? `Turns are read by ${used || MODEL}` : 'Recorded by the agent itself · Haiku reading is off'}</Text>
           <Button
