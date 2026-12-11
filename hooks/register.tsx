@@ -27,6 +27,7 @@ const ICON_WIDTH = 3
 const LABEL_WIDTH = Math.max(...Object.values(KIND).map(kind => kind.label.length)) + 3
 
 const isOpenNeed = (item: SummaryItem) => item.kind === 'need' && !item.isResolved
+const quote = (item: SummaryItem) => `> ${item.text}\n`
 
 const RECORD_TOOL: ToolSpec = { name: 'record', title: 'Record decisions', description: RECORD, inputSchema: SCHEMA, isDeferred: false }
 
@@ -274,8 +275,19 @@ export const register: Register = (on, options) => {
         <Box width={LABEL_WIDTH} flexShrink={0}>
           <Text dimColor>{`[${KIND[item.kind].label}]`}</Text>
         </Box>
-        <Box flexGrow={1} flexShrink={1}>
+        <Box flexGrow={1} flexShrink={1} flexDirection="column">
           <Text dimColor={isSettled}>{`${item.text}${item.who === '' ? '' : ` — ${item.who}`}`}</Text>
+          {isOpenNeed(item) && (
+            <Box columnGap={1}>
+              <Button key={`answer-${item.id}`} label="Answer" onPress={() => $.prompt.fill({ text: quote(item), mode: 'append' })} />
+              <Button key={`explain-${item.id}`} label="Explain" onPress={() => $.prompt.fill({ text: `${quote(item)}Explain what you mean.`, mode: 'append' })} />
+              <Button
+                key={`dismiss-${item.id}`}
+                label="Dismiss"
+                onPress={() => update($, items, now => now.map(one => (one.id === item.id ? { ...one, isResolved: true } : one)), { lasts: 'transcript' })}
+              />
+            </Box>
+          )}
         </Box>
       </Box>
     )
