@@ -84,25 +84,27 @@ async function dropRecordTool($: EngineInterface) {
   await dispose()
 }
 
-type Installed = { id: string; installPath?: string; readFromFolder?: string }
+type Installed = { id: string; scope?: string }
 
 async function claude($: EngineInterface, ...args: string[]) {
   return $.process.run(['claude', 'plugin', ...args], { timeoutMs: 180_000 })
 }
 
-const folderOf = (path: string | undefined) => path?.slice(0, path.lastIndexOf('/'))
-
 async function updateMod($: EngineInterface, running: string) {
   $.ui.toast('decisions: looking for a new version…')
-  const listed = JSON.parse((await claude($, 'list', '--json')).stdout) as Installed[]
-  const mine = listed.find(
-    one => one.id.startsWith(`${$.plugin.name}@`) && (one.readFromFolder === $.plugin.root || folderOf(one.installPath) === folderOf($.plugin.root)),
-  )
+  const loaded = (await $.state.get({ plugin: 'engine', key: 'plugins' })).value ?? []
+  const scope = loaded.find(one => one.name === $.plugin.name)?.scope
+  const listed = scope === undefined || scope === 'session' ? [] : (JSON.parse((await claude($, 'list', '--json')).stdout) as Installed[])
+  const mine = listed.find(one => one.id.startsWith(`${$.plugin.name}@`) && one.scope === scope)
   if (mine === undefined) {
     $.ui.toast('decisions: this copy was not installed from a marketplace, so there is nothing to update')
     return
   }
-  await claude($, 'marketplace', 'update', mine.id.slice($.plugin.name.length + 1))
+  const refreshed = await claude($, 'marketplace', 'update', mine.id.slice($.plugin.name.length + 1))
+  if (refreshed.exitCode !== 0) {
+    $.ui.toast(`decisions: could not refresh the marketplace (${(refreshed.stderr || refreshed.stdout).trim()})`)
+    return
+  }
   const updated = await claude($, 'update', mine.id, '--json')
   const answer = JSON.parse(updated.stdout.trim().split('\n').at(-1) ?? '') as { outcome?: string; message?: string; oldVersion?: string; newVersion?: string }
   if (answer.outcome !== 'ok') {

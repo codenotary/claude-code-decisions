@@ -346,18 +346,18 @@ test('with Haiku reading on, a record tool left from the other mode is taken off
   expect(registered).toEqual(['record'])
 })
 
-function updateMocks(on: On, listed: (root: string) => unknown[], update: string, ran: string[], commands: string[]) {
-  let root = ''
+function updateMocks(on: On, listed: unknown[], update: string, ran: string[], commands: string[], loaded: { scope: string }, refreshExit = 0) {
   on('command.register', () => ({ value: { command: 'decisions' } }))
-  on('fs.read', (_, e) => {
-    root = String(e.path).replace('/.claude-plugin/plugin.json', '')
-    return { value: '{ "name": "decisions", "version": "1.0.0" }' }
-  })
+  on('fs.read', () => ({ value: '{ "name": "decisions", "version": "1.0.0" }' }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('state.get', { plugin: 'engine', key: 'plugins' }, () => ({
+    value: { value: [{ name: 'decisions', scope: loaded.scope, state: 'enabled' }], version: 1 },
+  }))
   on('process.run', (_, e) => {
     ran.push(e.argv.join(' '))
-    const stdout = e.argv[2] === 'list' ? JSON.stringify(listed(root)) : e.argv[2] === 'update' ? update : ''
-    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    const stdout = e.argv[2] === 'list' ? JSON.stringify(listed) : e.argv[2] === 'update' ? update : ''
+    const exitCode = e.argv[2] === 'marketplace' ? refreshExit : 0
+    return { value: { exitCode, stdout, stderr: exitCode === 0 ? '' : 'network down', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('command.run', (_, e) => {
     commands.push(e.command)
@@ -368,8 +368,8 @@ function updateMocks(on: On, listed: (root: string) => unknown[], update: string
 test('Update installs a newer version from the marketplace and reloads the mod', async ($, on) => {
   const ran: string[] = []
   const commands: string[] = []
-  updateMocks(on, root => [{ id: 'other@x', installPath: '/elsewhere' }, { id: 'decisions@claude-code-decisions', installPath: root }],
-    '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands)
+  updateMocks(on, [{ id: 'other@x', scope: 'user' }, { id: 'decisions@claude-code-decisions', scope: 'user' }],
+    '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -384,17 +384,17 @@ test('Update installs a newer version from the marketplace and reloads the mod',
   expect(commands).toEqual(['reload-plugins'])
 })
 
-test('Update reloads nothing when the version is already the latest or the copy is not installed', async ($, on) => {
+test('Update reloads nothing when the version is already the latest or the copy is loaded with --plugin-dir', async ($, on) => {
   const ran: string[] = []
   const commands: string[] = []
-  let installed = true
-  updateMocks(on, root => (installed ? [{ id: 'decisions@decisions-local', installPath: '/cache', readFromFolder: root }] : []),
-    '{"outcome":"ok","message":"decisions is already at the latest version (1.0.0).","oldVersion":"1.0.0","newVersion":"1.0.0"}', ran, commands)
+  const loaded = { scope: 'user' }
+  updateMocks(on, [{ id: 'decisions@decisions-local', scope: 'user' }],
+    '{"outcome":"ok","message":"decisions is already at the latest version (1.0.0).","oldVersion":"1.0.0","newVersion":"1.0.0"}', ran, commands, loaded)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await pane.press({ key: 'update' })
-  installed = false
+  loaded.scope = 'session'
   await pane.press({ key: 'update' })
   await pane.unmount()
 
@@ -402,7 +402,6 @@ test('Update reloads nothing when the version is already the latest or the copy 
     'claude plugin list --json',
     'claude plugin marketplace update decisions-local',
     'claude plugin update decisions@decisions-local --json',
-    'claude plugin list --json',
   ])
   expect(commands).toEqual([])
 })
@@ -410,8 +409,8 @@ test('Update reloads nothing when the version is already the latest or the copy 
 test('Update reloads a session whose install another session already moved to a newer version', async ($, on) => {
   const ran: string[] = []
   const commands: string[] = []
-  updateMocks(on, root => [{ id: 'decisions@claude-code-decisions', installPath: `${root.slice(0, root.lastIndexOf('/'))}/1.1.0` }],
-    '{"outcome":"ok","message":"decisions is already at the latest version (1.1.0).","oldVersion":"1.1.0","newVersion":"1.1.0"}', ran, commands)
+  updateMocks(on, [{ id: 'decisions@claude-code-decisions', scope: 'user' }],
+    '{"outcome":"ok","message":"decisions is already at the latest version (1.1.0).","oldVersion":"1.1.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -420,4 +419,19 @@ test('Update reloads a session whose install another session already moved to a 
 
   expect(ran.at(-1)).toBe('claude plugin update decisions@claude-code-decisions --json')
   expect(commands).toEqual(['reload-plugins'])
+})
+
+test('Update stops when the marketplace could not be refreshed', async ($, on) => {
+  const ran: string[] = []
+  const commands: string[] = []
+  updateMocks(on, [{ id: 'decisions@claude-code-decisions', scope: 'user' }],
+    '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' }, 1)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'update' })
+  await pane.unmount()
+
+  expect(ran).toEqual(['claude plugin list --json', 'claude plugin marketplace update claude-code-decisions'])
+  expect(commands).toEqual([])
 })
