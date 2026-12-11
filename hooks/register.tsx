@@ -126,10 +126,7 @@ async function updateMod($: EngineInterface, running: string) {
   await claude($, 'marketplace', 'update', mine.id.slice($.plugin.name.length + 1))
   const updated = await claude($, 'update', mine.id, '--json')
   const answer = JSON.parse(updated.stdout.trim().split('\n').at(-1) ?? '') as { outcome?: string; message?: string; oldVersion?: string; newVersion?: string }
-  if (answer.outcome !== 'ok') {
-    $.ui.toast(`decisions: could not update (${answer.message ?? updated.stderr.trim()})`)
-    return
-  }
+  if (answer.outcome !== 'ok') throw new Error(answer.message)
   if (answer.newVersion === running) {
     $.ui.toast(`decisions: ${answer.message}`)
     return
@@ -293,7 +290,7 @@ export const register: Register = (on, options) => {
         <Box columnGap={1}>
           <Text bold>{version === '' ? $.plugin.name : `${$.plugin.name} v${version}`}</Text>
           {isNewer(published, version) && (
-            <Button key="update" label={`Update to ${published}`} onPress={() => updateMod($, version).catch(err => $.ui.toast(`decisions: could not update (${err})`))} />
+            <Button key="update" label={`Update to ${published}`} onPress={() => updateMod($, version).catch(() => $.ui.toast('decisions: the update failed'))} />
           )}
         </Box>
         <Box columnGap={1}>

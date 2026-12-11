@@ -362,7 +362,7 @@ function publishedMocks(on: On, github: { published: string | Error }, fetched: 
   return clock
 }
 
-function updateMocks(on: On, listed: unknown[], update: string, ran: string[], commands: string[], loaded: { scope: string }, refreshExit = 0) {
+function updateMocks(on: On, listed: unknown[], update: string, ran: string[], commands: string[], loaded: { scope: string }, refreshExit = 0, toasts: string[] = []) {
   const clock = publishedMocks(on, { published: '1.1.0' })
   on('state.get', { plugin: 'engine', key: 'plugins' }, () => ({
     value: { value: [{ name: 'decisions', scope: loaded.scope, state: 'enabled' }], version: 1 },
@@ -376,6 +376,10 @@ function updateMocks(on: On, listed: unknown[], update: string, ran: string[], c
   on('command.run', (_, e) => {
     commands.push(e.command)
     return { text: '' }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
   })
 
   return clock
@@ -440,11 +444,12 @@ test('Update reloads a session whose install another session already moved to a 
   expect(commands).toEqual(['reload-plugins'])
 })
 
-test('Update stops when the marketplace could not be refreshed', async ($, on) => {
+test('Update stops when the marketplace could not be refreshed and says only that it failed', async ($, on) => {
   const ran: string[] = []
   const commands: string[] = []
+  const toasts: string[] = []
   const clock = updateMocks(on, [{ id: 'decisions@claude-code-decisions', scope: 'user' }],
-    '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' }, 1)
+    '{"outcome":"ok","message":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}', ran, commands, { scope: 'user' }, 1, toasts)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
 
@@ -454,6 +459,7 @@ test('Update stops when the marketplace could not be refreshed', async ($, on) =
 
   expect(ran).toEqual(['claude plugin list --json', 'claude plugin marketplace update claude-code-decisions'])
   expect(commands).toEqual([])
+  expect(toasts.at(-1)).toBe('decisions: the update failed')
 })
 
 test('Update does nothing when several enabled installs could be the running one', async ($, on) => {
