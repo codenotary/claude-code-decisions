@@ -11,7 +11,7 @@ A row above the prompt counts what needs you and what was decided, with a **Show
 `/decisions` opens the pane, which has three sections:
 
 - **Needs you**: a decision, an answer, an approval or an action only you can take, such as a login, a key or access. Each entry has three buttons: **Answer** puts a quote of it in the prompt box for your reply, **Explain** adds "Explain what you mean." under that quote, and **Dismiss** settles it.
-- **Decided by Agent**: what the agent settled without being asked, marked with its kind:
+- **Decided by Agent**: what the agent settled without being asked, marked with its kind. The buttons above the list (**All**, **off plan**, **review**, **choice**, each with its count) show one kind at a time:
   - ⛔ `[off plan]`: it left the approved plan or your request. It skipped, cut, added or reordered a step, changed the approach or stopped early.
   - 🔍 `[review]`: it accepted, rejected or deferred findings of a code review, a test run, a linter or another agent's report.
   - 🔀 `[choice]`: it picked one option among several, assumed something it could not check, or chose a default or a value.

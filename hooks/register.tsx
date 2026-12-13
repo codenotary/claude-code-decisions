@@ -23,6 +23,8 @@ const KIND: Record<SummaryItem['kind'], { icon: string; label: string }> = {
   choice: { icon: '🔀', label: 'choice' },
 }
 
+const FILTERS = ['all', 'plan', 'review', 'choice'] as const
+
 const ICON_WIDTH = 3
 const LABEL_WIDTH = Math.max(...Object.values(KIND).map(kind => kind.label.length)) + 3
 
@@ -169,6 +171,7 @@ export const register: Register = (on, options) => {
   const isHaiku = options.haikuReader === true
   const turns = new Map<string, { uuid?: string; prompt: string }>()
   let version = ''
+  let shown: (typeof FILTERS)[number] = 'all'
   let published = ''
   let repository: unknown
   const keep = (found: string) => {
@@ -285,6 +288,7 @@ export const register: Register = (on, options) => {
     const [list, used] = await Promise.all([read($, items), read($, model)])
     const open = list.filter(isOpenNeed).reverse()
     const decided = list.filter(item => item.kind !== 'need').reverse()
+    const visible = shown === 'all' ? decided : decided.filter(item => item.kind === shown)
     const settled = list.filter(item => item.kind === 'need' && item.isResolved).reverse().slice(0, 10)
     const row = (item: SummaryItem, isSettled = false) => (
       <Box>
@@ -337,8 +341,31 @@ export const register: Register = (on, options) => {
         {open.length === 0 ? <Text dimColor>Nothing right now.</Text> : section(open.map(item => row(item)))}
         <Text> </Text>
         <Text bold>{`Decided by Agent (${decided.length})`}</Text>
-        {decided.length === 0 ? <Text dimColor>Nothing yet.</Text> : section(decided.slice(0, PANE_DECISIONS).map(item => row(item)))}
-        {decided.length > PANE_DECISIONS && <Text dimColor>{`Older ${decided.length - PANE_DECISIONS} not shown.`}</Text>}
+        {decided.length > 0 && (
+          <Box columnGap={1}>
+            {FILTERS.map(kind => (
+              <Button
+                key={`filter-${kind}`}
+                variant={shown === kind ? 'primary' : 'secondary'}
+                label={
+                  kind === 'all'
+                    ? `All (${decided.length})`
+                    : `${KIND[kind].icon} ${KIND[kind].label} (${decided.filter(item => item.kind === kind).length})`
+                }
+                onPress={() => {
+                  shown = kind
+                  $.ui.invalidate('ui.render')
+                }}
+              />
+            ))}
+          </Box>
+        )}
+        {visible.length === 0 ? (
+          <Text dimColor>{decided.length === 0 ? 'Nothing yet.' : 'None of this kind.'}</Text>
+        ) : (
+          section(visible.slice(0, PANE_DECISIONS).map(item => row(item)))
+        )}
+        {visible.length > PANE_DECISIONS && <Text dimColor>{`Older ${visible.length - PANE_DECISIONS} not shown.`}</Text>}
         {settled.length > 0 && <Text> </Text>}
         {settled.length > 0 && <Text bold dimColor>{`Settled (last ${settled.length})`}</Text>}
         {settled.length > 0 && section(settled.map(item => row(item, true)))}

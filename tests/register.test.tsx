@@ -574,3 +574,34 @@ test('a failed check keeps the Update button an earlier check found', async ($, 
   expect((await pane.find({ key: 'update' }))?.props.label).toBe('Update to 1.1.0')
   await pane.unmount()
 })
+
+test('the filter above Decided by Agent shows one kind at a time', async ($, on) => {
+  const clock = engine(on, [
+    {
+      decisions: [
+        { kind: 'plan', text: 'Skipped the coupon step' },
+        { kind: 'review', text: 'Rejected two lint findings' },
+        { kind: 'choice', text: 'Picked Friday 13:00' },
+      ],
+      needs: [],
+      resolved: [],
+    },
+  ], [])
+  await turn($, 't1')
+  await clock.settle()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const shownTexts = async () => (await pane.findAll({ type: 'Text' })).map(text => text.text).filter(text => /coupon|lint|Friday/.test(text ?? ''))
+  expect(await shownTexts()).toHaveLength(3)
+  expect((await pane.find({ key: 'filter-review' }))?.props.label).toBe('🔍 review (1)')
+  expect((await pane.find({ key: 'filter-all' }))?.props.variant).toBe('primary')
+
+  await pane.press({ key: 'filter-review' })
+  expect(await shownTexts()).toEqual(['Rejected two lint findings'])
+  expect((await pane.find({ key: 'filter-review' }))?.props.variant).toBe('primary')
+  expect((await pane.find({ type: 'Text', text: /^Decided by Agent/ }))?.text).toBe('Decided by Agent (3)')
+
+  await pane.press({ key: 'filter-all' })
+  expect(await shownTexts()).toHaveLength(3)
+  await pane.unmount()
+})
