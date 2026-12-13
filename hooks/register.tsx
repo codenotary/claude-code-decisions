@@ -23,7 +23,7 @@ const KIND: Record<SummaryItem['kind'], { icon: string; label: string }> = {
   choice: { icon: '🔀', label: 'choice' },
 }
 
-const FILTERS = ['all', 'plan', 'review', 'choice'] as const
+const FILTERS = ['all', 'plan', 'choice', 'review'] as const
 
 const ICON_WIDTH = 3
 const LABEL_WIDTH = Math.max(...Object.values(KIND).map(kind => kind.label.length)) + 3
@@ -342,16 +342,12 @@ export const register: Register = (on, options) => {
         <Text> </Text>
         <Text bold>{`Decided by Agent (${decided.length})`}</Text>
         {decided.length > 0 && (
-          <Box columnGap={1}>
+          <Box columnGap={1} marginY={1}>
             {FILTERS.map(kind => (
               <Button
                 key={`filter-${kind}`}
                 variant={shown === kind ? 'primary' : 'secondary'}
-                label={
-                  kind === 'all'
-                    ? `All (${decided.length})`
-                    : `${KIND[kind].icon} ${KIND[kind].label} (${decided.filter(item => item.kind === kind).length})`
-                }
+                label={kind === 'all' ? 'All' : `${KIND[kind].icon} ${KIND[kind].label}`}
                 onPress={() => {
                   shown = kind
                   $.ui.invalidate('ui.render')
