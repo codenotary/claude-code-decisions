@@ -21,6 +21,12 @@ decisions: what the agent settled on its own that the developer did not explicit
 Compare what the agent did (its text and the AGENT RAN lines) with the developer's request and the approved plan, when one is given: a step left out or an action the plan does not cover is a plan decision even when the agent does not say so.
 Leave out routine steps (reading files, running tests, fixing a mistake it just made), anything the developer explicitly asked for, plain results, and options it only proposes without acting on them.
 A choice or instruction of the developer is never a decision of the agent, not even when a subagent or a later turn carries it out. You find them under "The developer's answers and instructions in this session", in DEVELOPER ANSWERED lines and in the answers an AskUserQuestion RETURNED line quotes.
+TASK FROM THE AGENT is the task the agent gave this subagent; it is not the developer's words.
+Judge a subagent's turn by the first case that applies:
+- It skipped or changed a step of its task: a plan decision.
+- A part of the developer's request or plan is not in its task: not a skipped step, leave it out.
+- It did something the developer asked for (first request, approved plan, answers): not a decision.
+- It did something the task says that the developer did not ask for: a plan decision.
 
 needs: what the agent says it needs from the developer: a decision, an answer, an approval, a review, or an action only they can take (a login, a key, access). Only when the turn says so or is clearly blocked on it. Not a passing offer such as "want me to also...?" unless the work waits on the answer.
 
@@ -165,19 +171,19 @@ export function planFrom(rows: readonly Row[]): string {
   return plans.length === 0 ? '' : clip(plans.at(-1)!, MAX_PLAN_CHARS)
 }
 
-export function turnText(rows: readonly Row[], prompt: string): string {
+export function turnText(rows: readonly Row[], prompt: string, asker: 'DEVELOPER' | 'TASK FROM THE AGENT'): string {
   const lines = rows
     .filter(row => !(row.role === 'user' && (row.toolResults?.length ?? 0) > 0))
     .flatMap(row => {
-      const said = row.text.trim() === '' ? [] : [`${row.role === 'user' ? 'DEVELOPER' : 'AGENT'}: ${row.text.trim()}`]
+      const said = row.text.trim() === '' ? [] : [`${row.role === 'user' ? asker : 'AGENT'}: ${row.text.trim()}`]
       const ran = row.role === 'assistant' && (row.toolUses?.length ?? 0) > 0 ? [`AGENT RAN: ${row.toolUses!.map(toolLine).join('; ')}`] : []
       const asked = (row.toolUses ?? []).filter(use => use.tool === 'AskUserQuestion').flatMap(askedLines)
       return [...said, ...ran, ...asked]
     })
   if (!lines.some(line => line.startsWith('AGENT: '))) return ''
   const opening = prompt.trim()
-  if (opening !== '' && !lines.some(line => line === `DEVELOPER: ${opening}`)) {
-    lines.unshift(`DEVELOPER: ${opening}`)
+  if (opening !== '' && !lines.some(line => line === `${asker}: ${opening}`)) {
+    lines.unshift(`${asker}: ${opening}`)
   }
   const all = lines.join('\n\n')
 

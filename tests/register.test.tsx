@@ -949,3 +949,60 @@ test('a queued turn is read without the replies the developer sent after it fini
 
   expect(answersBlock(prompts[0]!)).toBe('(none)')
 })
+
+test("a subagent's task is labelled as the agent's words, not the developer's", async ($, on) => {
+  const task = 'Drop the coupon step and review the diff'
+  const prompts: string[] = []
+  const systems: string[] = []
+  const clock = mock.clock(on)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('session.messages', (_, e) => ({
+    value:
+      e.agentId === 'a1'
+        ? [{ role: 'user', text: task, toolUses: [] }, { role: 'assistant', text: 'Dropped it.', toolUses: [] }]
+        : e.agentId === 'a2'
+          ? [{ role: 'user', text: task, toolUses: [] }]
+          : e.agentId === 'a3'
+            ? [
+                { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'f1', tool: 'Agent', input: { description: 'Review the diff' } }] },
+                { role: 'user', text: 'You are a forked worker. Execute the directive.', toolUses: [], toolResults: [{ tool_use_id: 'f1', text: 'done', isError: false }] },
+                { role: 'assistant', text: 'Dropped it.', toolUses: [] },
+              ]
+            : [{ role: 'user', text: 'Fix the cart total', toolUses: [], uuid: 'u1' }, { role: 'assistant', text: 'Fixed it.', toolUses: [] }],
+  }))
+  on('agent.list', () => ({ value: [] }))
+  on('model.complete', (_, e) => {
+    prompts.push(String(e.prompt))
+    systems.push(String(e.system))
+    return { value: { isAnswered: true, text: '{"decisions":[],"needs":[],"resolved":[]}', usage: USAGE } }
+  })
+
+  for (const [turnId, agentId] of [['t1', 'a1'], ['t2', 'a2'], ['t4', 'a3']] as const) {
+    await $.turn.start({ turnId, text: task, agentId })
+    await $.turn.complete({ turnId, agentId, answer: 'Dropped it.', durationMs: 10, isAborted: false, reason: 'answer' })
+  }
+  await turn($, 't3')
+  await clock.settle()
+
+  for (const prompt of prompts.slice(0, 2)) {
+    expect(prompt).toContain(`The turn:\nTASK FROM THE AGENT: ${task}\n\nAGENT: Dropped it.`)
+    expect(prompt).not.toContain('DEVELOPER:')
+  }
+  expect(prompts[2]).toContain(`The turn:\nTASK FROM THE AGENT: ${task}\n\nAGENT RAN: Agent: Review the diff\n\nAGENT: Dropped it.`)
+  expect(prompts[2]!.split(`TASK FROM THE AGENT: ${task}`)).toHaveLength(2)
+  expect(prompts[2]).not.toContain('DEVELOPER:')
+  expect(prompts[2]).not.toContain('forked worker')
+  expect(prompts[3]).toContain('The turn:\nDEVELOPER: Fix the cart total\n\nAGENT: Fixed it.')
+  expect(prompts[3]).not.toContain('TASK FROM THE AGENT')
+  expect(systems[0]).toContain(
+    [
+      "TASK FROM THE AGENT is the task the agent gave this subagent; it is not the developer's words.",
+      "Judge a subagent's turn by the first case that applies:",
+      "- It skipped or changed a step of its task: a plan decision.",
+      "- A part of the developer's request or plan is not in its task: not a skipped step, leave it out.",
+      "- It did something the developer asked for (first request, approved plan, answers): not a decision.",
+      "- It did something the task says that the developer did not ask for: a plan decision.",
+    ].join('\n'),
+  )
+})

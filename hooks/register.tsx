@@ -278,8 +278,9 @@ export const register: Register = (on, options) => {
     }
 
     const prompt = started?.prompt ?? ''
-    let turn = turnText(rows, prompt)
-    if (turn === '' && e.agentId !== undefined) turn = turnText([{ role: 'assistant', text: e.answer }], prompt)
+    const asker = e.agentId === undefined ? 'DEVELOPER' : 'TASK FROM THE AGENT'
+    let turn = turnText(rows, prompt, asker)
+    if (turn === '' && e.agentId !== undefined) turn = turnText([{ role: 'assistant', text: e.answer }], prompt, asker)
     if (turn !== '') {
       await update($, pending, now => [...now, { id: (now.at(-1)?.id ?? 0) + 1, turn, who, answers: replies }])
       readLater($)
