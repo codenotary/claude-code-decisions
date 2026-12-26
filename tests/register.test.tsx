@@ -1110,7 +1110,7 @@ test('a turn whose summary is unreadable is left out of the off plan share', asy
 
 test('a subagent that reports only through a tool is read with its steps', async ($, on) => {
   const prompts: string[] = []
-  const clock = readsAs(on, [ran('Bash', 'Add a retry layer'), result, ran('SubagentHandback', 'Report')], [reply([], [{ step: 1, percent: 100 }])], prompts)
+  const clock = readsAs(on, [ran('Bash', 'Add a retry layer'), result, ran('SubagentHandback', 'Report')], [reply([{ kind: 'plan', text: 'Added a retry layer' }], [{ step: 1, percent: 100 }])], prompts)
   const steps = [{ answer: '', tools: ['Bash'], tokens: 100, ms: 60_000 }, { answer: '', tools: ['SubagentHandback'], tokens: 100, ms: 60_000 }]
   answerSteps(on, [...steps])
 
@@ -1119,6 +1119,17 @@ test('a subagent that reports only through a tool is read with its steps', async
 
   expect(prompts[0]).toContain('S1 AGENT RAN: Bash: Add a retry layer\n\nS2 AGENT RAN: SubagentHandback: Report\n\nAGENT: Added it.')
   expect(await shareIn($)).toBe('off plan: 100 of 200 tokens, 1 of 2 min')
+})
+
+test('extra steps with no off plan entry in the list do not count as off plan', async ($, on) => {
+  const clock = readsAs(on, [said('Done.')], [reply([{ kind: 'choice', text: 'Used zod' }], [{ step: 1, percent: 100 }])], [])
+  const steps = [{ answer: 'Done.', tools: [], tokens: 100, ms: 60_000 }]
+  answerSteps(on, [...steps])
+
+  await turnOf($, clock, 't1', steps)
+  await clock.settle()
+
+  expect(await shareIn($)).toBe('off plan: 0 of 100 tokens, 0 of 1 min')
 })
 
 test('a turn without agent text is counted without a model call', async ($, on) => {

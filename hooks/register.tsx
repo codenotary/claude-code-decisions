@@ -82,7 +82,8 @@ async function classify($: EngineInterface, turn: string, who: string, replies: 
     $.ui.log('decisions: the summary came back in an unreadable shape')
     return
   }
-  if (costs.length > 0) await update($, work, now => addTurn(now, costs, found.extra), { lasts: 'transcript' })
+  const isOffPlan = [...list, ...found.decisions].some(one => one.kind === 'plan')
+  if (costs.length > 0) await update($, work, now => addTurn(now, costs, isOffPlan ? found.extra : []), { lasts: 'transcript' })
   if (found.decisions.length + found.needs.length + found.resolved.length === 0) return
   await update($, items, now => merge(now, found, who), { lasts: 'transcript' })
 }
