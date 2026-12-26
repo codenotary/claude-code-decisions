@@ -12,9 +12,7 @@
 
 </div>
 
-You asked for coupon codes. You got coupon codes, an admin page nobody mentioned, and a review finding put off for later. Did you notice?
-
-In a long session, Claude Code and its subagents make dozens of small calls like these. They skip a step of the plan, pick a library, wave off a linter warning. You usually find out at review time, or not at all.
+In a long session, Claude Code and its subagents make dozens of small calls on their own. They skip a step of the plan, pick a library, wave off a linter warning. You usually find out at review time, or not at all.
 
 **decisions** puts those calls in front of you. A row above the prompt keeps count, and `/decisions` opens the whole list, next to the questions that are waiting for you. It only shows: it never stops the agent and never waits for an answer.
 
