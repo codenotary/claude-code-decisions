@@ -1,8 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionMessage, ToolSpec } from 'claude-code'
 
-import type { PendingTurn, SummaryItem } from '../types'
-import { MAX_ANSWERS, RECORD, SCHEMA, SYSTEM, askedEntries, clipAsk, foundFrom, isOpenNeed, merge, parseFound, planFrom, promptFor, replyEntry, splitQuotes, turnText } from './summary'
+import type { PendingTurn, StepCost, SummaryItem } from '../types'
+import { MAX_ANSWERS, READ_SCHEMA, RECORD, SCHEMA, SYSTEM, askedEntries, clipAsk, foundFrom, isOpenNeed, merge, parseFound, planFrom, promptFor, replyEntry, splitQuotes, turnText } from './summary'
+import { NO_WORK, addTurn, costsOf, spentLine, stepNumbers } from './work'
+import type { Step } from './work'
 
 const PANE = 'decisions'
 const TITLE = 'Decisions'
@@ -17,6 +19,7 @@ const plan = atom({ plugin: 'decisions', key: 'plan' } as const, '')
 const answers = atom({ plugin: 'decisions', key: 'answers' } as const, [] as string[])
 const model = atom({ plugin: 'decisions', key: 'model' } as const, '')
 const pending = atom({ plugin: 'decisions', key: 'pending' } as const, [] as PendingTurn[], { shape: 'pending-1' })
+const work = atom({ plugin: 'decisions', key: 'work' } as const, NO_WORK, { shape: 'work-1' })
 
 const KIND: Record<SummaryItem['kind'], { icon: string; label: string }> = {
   need: { icon: '🙋', label: 'needs you' },
@@ -58,14 +61,14 @@ async function remember($: EngineInterface, entries: string[]) {
   await update($, answers, now => [...now, ...entries].slice(-MAX_ANSWERS), { lasts: 'transcript' })
 }
 
-async function classify($: EngineInterface, turn: string, who: string, replies: readonly string[]) {
+async function classify($: EngineInterface, turn: string, who: string, replies: readonly string[], costs: readonly StepCost[]) {
   const [list, first, approved] = await Promise.all([read($, items), read($, ask), read($, plan)])
   const answer = await $.model.complete({
     model: MODEL,
     system: SYSTEM,
     prompt: promptFor(turn, who, list, first, approved, replies),
-    schema: SCHEMA,
-    maxTokens: 2000,
+    schema: READ_SCHEMA,
+    maxTokens: 8000,
     timeoutMs: 90_000,
   })
   if (!answer.isAnswered) {
@@ -79,6 +82,8 @@ async function classify($: EngineInterface, turn: string, who: string, replies: 
     $.ui.log('decisions: the summary came back in an unreadable shape')
     return
   }
+  const isOffPlan = [...list, ...found.decisions].some(one => one.kind === 'plan')
+  if (costs.length > 0) await update($, work, now => addTurn(now, costs, isOffPlan ? found.extra : []), { lasts: 'transcript' })
   if (found.decisions.length + found.needs.length + found.resolved.length === 0) return
   await update($, items, now => merge(now, found, who), { lasts: 'transcript' })
 }
@@ -86,7 +91,7 @@ async function classify($: EngineInterface, turn: string, who: string, replies: 
 async function readPending($: EngineInterface) {
   for (let first = (await read($, pending))[0]; first !== undefined; first = (await read($, pending))[0]) {
     const done = first.id
-    await classify($, first.turn, first.who, first.answers ?? [])
+    await classify($, first.turn, first.who, first.answers ?? [], first.costs ?? [])
     await update($, pending, now => now.filter(one => one.id !== done))
   }
 }
@@ -176,7 +181,7 @@ function readLater($: EngineInterface) {
 
 export const register: Register = (on, options) => {
   const isHaiku = options.haikuReader === true
-  const turns = new Map<string, { uuid?: string; prompt: string }>()
+  const turns = new Map<string, { uuid?: string; prompt: string; steps: Step[] }>()
   let version = ''
   let shown: (typeof FILTERS)[number] = 'all'
   let published = ''
@@ -248,18 +253,26 @@ export const register: Register = (on, options) => {
   })
 
   if (isHaiku) on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) {
-      const last = await rowsOf($, { last: 1 })
-      turns.set(e.turnId, { uuid: last.at(-1)?.uuid, prompt: e.text })
-      if (e.text.trim() !== '') await update($, ask, now => (now === '' ? clipAsk(e.text) : now), { lasts: 'transcript' })
-    } else {
-      turns.set(e.turnId, { prompt: e.text })
-    }
+    const isMain = e.agentId === undefined
+    const last = isMain ? await rowsOf($, { last: 1 }) : []
+    turns.set(e.turnId, { uuid: last.at(-1)?.uuid, prompt: e.text, steps: [] })
+    if (isMain && e.text.trim() !== '') await update($, ask, now => (now === '' ? clipAsk(e.text) : now), { lasts: 'transcript' })
 
     return next(e)
   })
 
+  if (isHaiku) on('turn.step', async function* ($, e, next) {
+    const at = await $.clock.now()
+    const done = yield* next(e)
+    const onlyAgents = done.toolUses.length > 0 && done.toolUses.every(use => use.name === 'Agent')
+    const until = onlyAgents ? await $.clock.now() : undefined
+    turns.get(e.turnId)?.steps.push({ answer: done.answer, uses: done.toolUses.length, tokens: done.usage?.output_tokens ?? 0, at, until })
+
+    return done
+  })
+
   if (isHaiku) on('turn.complete', async ($, e, next) => {
+    const end = await $.clock.now()
     // Taken now: a queued turn must not be judged by what the developer says after it finished.
     const replies = await read($, answers)
     const answered = await next(e)
@@ -279,11 +292,16 @@ export const register: Register = (on, options) => {
 
     const prompt = started?.prompt ?? ''
     const asker = e.agentId === undefined ? 'DEVELOPER' : 'TASK FROM THE AGENT'
-    let turn = turnText(rows, prompt, asker)
-    if (turn === '' && e.agentId !== undefined) turn = turnText([{ role: 'assistant', text: e.answer }], prompt, asker)
+    const steps = started?.steps ?? []
+    const costs = costsOf(steps, end)
+    const textOf = (all: SessionMessage[]) => turnText(all, prompt, asker, stepNumbers(all, steps))
+    let turn = textOf(rows)
+    if (turn === '' && e.agentId !== undefined) turn = textOf([...rows, { role: 'assistant', text: e.answer, toolUses: [] }])
     if (turn !== '') {
-      await update($, pending, now => [...now, { id: (now.at(-1)?.id ?? 0) + 1, turn, who, answers: replies }])
+      await update($, pending, now => [...now, { id: (now.at(-1)?.id ?? 0) + 1, turn, who, answers: replies, costs }])
       readLater($)
+    } else if (costs.length > 0) {
+      await update($, work, now => addTurn(now, costs, []), { lasts: 'transcript' })
     }
 
     return answered
@@ -314,7 +332,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
-    const [list, used] = await Promise.all([read($, items), read($, model)])
+    const [list, used, spent] = await Promise.all([read($, items), read($, model), read($, work)])
     const open = list.filter(isOpenNeed).reverse()
     const decided = list.filter(item => item.kind !== 'need').reverse()
     const visible = shown === 'all' ? decided : decided.filter(item => item.kind === shown)
@@ -370,6 +388,7 @@ export const register: Register = (on, options) => {
         {open.length === 0 ? <Text dimColor>Nothing right now.</Text> : section(open.map(item => row(item)))}
         <Text> </Text>
         <Text bold>{`Decided by Agent (${decided.length})`}</Text>
+        {isHaiku && spent.tokens > 0 && <Text dimColor>{spentLine(spent)}</Text>}
         {decided.length > 0 && (
           <Box columnGap={1} marginY={1}>
             {FILTERS.map(kind => (

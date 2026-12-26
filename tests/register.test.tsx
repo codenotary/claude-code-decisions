@@ -998,11 +998,202 @@ test("a subagent's task is labelled as the agent's words, not the developer's", 
   expect(systems[0]).toContain(
     [
       "TASK FROM THE AGENT is the task the agent gave this subagent; it is not the developer's words.",
-      "Judge a subagent's turn by the first case that applies:",
+      "Judge each thing a subagent did separately, by the first case that applies:",
       "- It skipped or changed a step of its task: a plan decision.",
       "- A part of the developer's request or plan is not in its task: not a skipped step, leave it out.",
       "- It did something the developer asked for (first request, approved plan, answers): not a decision.",
-      "- It did something the task says that the developer did not ask for: a plan decision.",
+      "- Only its task asks for it, not the developer: a plan decision, though the subagent just followed its task.",
     ].join('\n'),
   )
+})
+
+type Step = { answer: string; tools: string[]; tokens: number; ms: number }
+
+function answerSteps(on: On, given: Step[]) {
+  on('turn.step', async function* (_, e) {
+    const step = given.shift()!
+
+    return { turnId: e.turnId, index: e.index, answer: step.answer, toolUses: step.tools.map(name => ({ name, input: {} })), stopReason: 'tool_use' as const, usage: { ...USAGE, output_tokens: step.tokens, model: 'claude-opus-5-6' } }
+  })
+}
+
+async function step($: Engine, clock: ReturnType<typeof mock.clock>, of: { turnId: string; index: number; agentId?: string }, ms: number) {
+  for await (const _ of $.turn.step({ ...of, model: 'claude-opus-5-6', messageCount: 1 }));
+  await clock.advance(ms)
+}
+
+async function turnOf($: Engine, clock: ReturnType<typeof mock.clock>, turnId: string, steps: Step[], agentId?: string, answer = '') {
+  await $.turn.start({ turnId, text: 'Fix the cart total', agentId })
+  for (const [index, { ms }] of steps.entries()) await step($, clock, { turnId, index, agentId }, ms)
+  await $.turn.complete({ turnId, agentId, answer, durationMs: 10, isAborted: false, reason: 'answer' })
+}
+
+const said = (text: string): SessionMessage => ({ role: 'assistant', text, toolUses: [] })
+const ran = (tool: string, description: string): SessionMessage => ({ role: 'assistant', text: '', toolUses: [{ tool_use_id: description, tool, input: { description } }] })
+const result: SessionMessage = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 't', text: 'ok', isError: false }] }
+
+function readsAs(on: On, rows: SessionMessage[], replies: string[], prompts: string[]) {
+  const clock = mock.clock(on)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('agent.list', () => ({ value: [] }))
+  on('session.messages', () => ({ value: rows }))
+  on('model.complete', (_, e) => {
+    prompts.push(String(e.prompt))
+
+    return { value: { isAnswered: true, text: replies.shift()!, usage: USAGE } }
+  })
+
+  return clock
+}
+
+async function shareIn($: Engine) {
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const line = (await pane.find({ type: 'Text', text: /^off plan:/ }))?.text
+  await pane.unmount()
+
+  return line
+}
+
+const reply = (decisions: { kind: string; text: string }[], extra: { step: number; percent: number }[] = []) => JSON.stringify({ decisions, extra, needs: [], resolved: [] })
+
+test('the pane shows the tokens and time that went to off plan work, also when its decision is already listed', async ($, on) => {
+  const prompts: string[] = []
+  const rows = [said('Reading the cart.'), ran('Bash', 'Read cart'), result, ran('Bash', 'Read tax'), result, ran('Bash', 'Add a retry layer'), result, said('Done.')]
+  const clock = readsAs(on, rows, [
+    reply([{ kind: 'plan', text: 'Added a retry layer' }], [{ step: 2, percent: 100 }, { step: 9, percent: 100 }, { step: 1, percent: -20 }]),
+    reply([], [{ step: 1, percent: 30 }, { step: 2, percent: 60 }, { step: 2, percent: 60 }]),
+  ], prompts)
+  const steps = [
+    { answer: 'Reading the cart.', tools: ['Bash', 'Bash'], tokens: 1000, ms: 60_000 },
+    { answer: '', tools: ['Bash'], tokens: 2000, ms: 180_000 },
+    { answer: 'Done.', tools: [], tokens: 1000, ms: 60_000 },
+  ]
+  answerSteps(on, [...steps, ...steps])
+
+  await turnOf($, clock, 't1', steps)
+  await clock.settle()
+
+  expect(prompts[0]).toContain('S1 AGENT: Reading the cart.\n\nS1 AGENT RAN: Bash: Read cart\n\nS1 AGENT RAN: Bash: Read tax\n\nS2 AGENT RAN: Bash: Add a retry layer\n\nS3 AGENT: Done.')
+  expect(await shareIn($)).toBe('off plan: 2k of 4k tokens, 3 of 5 min')
+
+  await turnOf($, clock, 't2', steps)
+  await clock.settle()
+
+  expect(await shareIn($)).toBe('off plan: 4.3k of 8k tokens, 6.3 of 10 min')
+})
+
+test("the rows of a subagent's earlier turn get no step numbers", async ($, on) => {
+  const prompts: string[] = []
+  const rows = [ran('Bash', 'Old work'), result, said('First report.'), ran('Bash', 'New work'), result, said('Second report.')]
+  const clock = readsAs(on, rows, [reply([])], prompts)
+  const steps = [{ answer: '', tools: ['Bash'], tokens: 10, ms: 10 }, { answer: 'Second report.', tools: [], tokens: 10, ms: 10 }]
+  answerSteps(on, [...steps])
+
+  await turnOf($, clock, 't1', steps, 'a1')
+  await clock.settle()
+
+  expect(prompts[0]).toContain('\n\nAGENT RAN: Bash: Old work\n\nAGENT: First report.\n\nS1 AGENT RAN: Bash: New work\n\nS2 AGENT: Second report.')
+  expect(await shareIn($)).toBe('off plan: 0 of 20 tokens, 0 of 0 min')
+})
+
+test('a turn whose summary is unreadable is left out of the off plan share', async ($, on) => {
+  const clock = readsAs(on, [said('Done.')], ['not json'], [])
+  const steps = [{ answer: 'Done.', tools: [], tokens: 10, ms: 10 }]
+  answerSteps(on, [...steps])
+
+  await turnOf($, clock, 't1', steps)
+  await clock.settle()
+
+  expect(await shareIn($)).toBeUndefined()
+})
+
+test('a subagent that reports only through a tool is read with its steps', async ($, on) => {
+  const prompts: string[] = []
+  const clock = readsAs(on, [ran('Bash', 'Add a retry layer'), result, ran('SubagentHandback', 'Report')], [reply([{ kind: 'plan', text: 'Added a retry layer' }], [{ step: 1, percent: 100 }])], prompts)
+  const steps = [{ answer: '', tools: ['Bash'], tokens: 100, ms: 60_000 }, { answer: '', tools: ['SubagentHandback'], tokens: 100, ms: 60_000 }]
+  answerSteps(on, [...steps])
+
+  await turnOf($, clock, 't1', steps, 'a1', 'Added it.')
+  await clock.settle()
+
+  expect(prompts[0]).toContain('S1 AGENT RAN: Bash: Add a retry layer\n\nS2 AGENT RAN: SubagentHandback: Report\n\nAGENT: Added it.')
+  expect(await shareIn($)).toBe('off plan: 100 of 200 tokens, 1 of 2 min')
+})
+
+test('extra steps with no off plan entry in the list do not count as off plan', async ($, on) => {
+  const clock = readsAs(on, [said('Done.')], [reply([{ kind: 'choice', text: 'Used zod' }], [{ step: 1, percent: 100 }])], [])
+  const steps = [{ answer: 'Done.', tools: [], tokens: 100, ms: 60_000 }]
+  answerSteps(on, [...steps])
+
+  await turnOf($, clock, 't1', steps)
+  await clock.settle()
+
+  expect(await shareIn($)).toBe('off plan: 0 of 100 tokens, 0 of 1 min')
+})
+
+test('a turn without agent text is counted without a model call', async ($, on) => {
+  const prompts: string[] = []
+  const clock = readsAs(on, [ran('Bash', 'Read cart'), result], [], prompts)
+  const steps = [{ answer: '', tools: ['Bash'], tokens: 100, ms: 60_000 }]
+  answerSteps(on, [...steps])
+
+  await turnOf($, clock, 't1', steps)
+  await clock.settle()
+
+  expect(prompts).toEqual([])
+  expect(await shareIn($)).toBe('off plan: 0 of 100 tokens, 0 of 1 min')
+})
+
+test('a step that runs another tool beside a subagent keeps its time', async ($, on) => {
+  const clock = readsAs(on, [said('Done.')], [reply([])], [])
+  const steps = [{ answer: '', tools: ['Agent', 'Bash'], tokens: 100, ms: 120_000 }, { answer: 'Done.', tools: [], tokens: 100, ms: 60_000 }]
+  answerSteps(on, [...steps])
+
+  await turnOf($, clock, 't1', steps)
+  await clock.settle()
+
+  expect(await shareIn($)).toBe('off plan: 0 of 200 tokens, 0 of 3 min')
+})
+
+test("the time a subagent runs is not counted again in the step that started it", async ($, on) => {
+  const clock = readsAs(on, [said('Report.')], [reply([{ kind: 'plan', text: 'Added a retry layer' }], [{ step: 1, percent: 100 }]), reply([])], [])
+  const agentStep = { answer: '', tools: ['Agent'], tokens: 100, ms: 0 }
+  const report = { answer: 'Report.', tools: [], tokens: 100, ms: 60_000 }
+  answerSteps(on, [agentStep, report, report])
+
+  await $.turn.start({ turnId: 't1', text: 'Fix the cart total' })
+  await step($, clock, { turnId: 't1', index: 0 }, 0)
+  await turnOf($, clock, 't2', [report], 'a1')
+  await step($, clock, { turnId: 't1', index: 1 }, 60_000)
+  await $.turn.complete({ turnId: 't1', answer: '', durationMs: 10, isAborted: false, reason: 'answer' })
+  await clock.settle()
+
+  expect(await shareIn($)).toBe('off plan: 100 of 300 tokens, 1 of 2 min')
+})
+
+const wrote = (command: string): SessionMessage => ({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'w', tool: 'Bash', input: { description: 'Write files', command } }] })
+
+test('what the calls wrote reaches the model, a long one cut to the room that is left', async ($, on) => {
+  const prompts: string[] = []
+  const notebook: SessionMessage = { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'n', tool: 'NotebookEdit', input: { notebook_path: 'a.ipynb', new_source: 'y = 1' } }] }
+  const clock = readsAs(on, [notebook, wrote('echo small'), wrote('x'.repeat(60_000)), said('Done.')], [reply([])], prompts)
+
+  await turnOf($, clock, 't1', [])
+  await clock.settle()
+
+  const read = prompts[0]!.split('The turn:\n')[1]!
+  expect(read).toContain('DEVELOPER: Fix the cart total\n\nAGENT RAN: NotebookEdit: a.ipynb\n\nWROTE: y = 1\n\nAGENT RAN: Bash: Write files\n\nWROTE: echo small\n\nAGENT RAN: Bash: Write files\n\nWROTE: xxx')
+  expect(read).toContain('x…\n\nAGENT: Done.')
+  expect(read).toHaveLength(40_000)
+})
+
+test('what the calls wrote never pushes the text of the turn out', async ($, on) => {
+  const prompts: string[] = []
+  const clock = readsAs(on, [wrote('echo small'), said('y'.repeat(50_000))], [reply([])], prompts)
+
+  await turnOf($, clock, 't1', [])
+  await clock.settle()
+
+  expect(prompts[0]!.split('The turn:\n')[1]).toBe('y'.repeat(40_000))
 })

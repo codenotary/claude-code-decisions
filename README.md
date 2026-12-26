@@ -1,14 +1,31 @@
-# decisions: see what Claude Code decided without asking you
+<div align="center">
 
-[![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-lightgrey)](#install)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<img src=".claude-plugin/icon.png" alt="" width="96">
 
-In a long session, Claude Code and its subagents make dozens of small calls on their own. They skip a step of the plan, pick a library, wave off a linter warning or assume a value they could not check. You usually find out at review time, or not at all.
+# decisions
 
-**decisions** keeps those calls in view. A row above the prompt counts them, and `/decisions` opens a pane with everything the agent settled by itself and everything it is waiting on you for. It only shows: it never interrupts the agent and never waits for an answer.
+**See what Claude Code decided without asking you.**
 
-<!-- TODO: replace with a 10–15 s demo GIF (assets/demo.gif): agent works → counter appears → Show → [off plan] entry -->
-<img src="assets/pane.png" alt="The Decisions pane" width="600">
+[![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-lightgrey)](#install) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/codenotary/claude-code-decisions?style=flat&logo=github&label=stars)](https://github.com/codenotary/claude-code-decisions/stargazers)
+
+[Install](#install) · [What's new](#whats-new) · [What you see](#what-you-see) · [How it works](#how-it-finds-decisions) · [FAQ](#faq)
+
+</div>
+
+In a long session, Claude Code and its subagents make dozens of small calls on their own. They skip a step of the plan, pick a library, wave off a linter warning. You usually find out at review time, or not at all.
+
+**decisions** puts those calls in front of you. A row above the prompt keeps count, and `/decisions` opens the whole list, next to the questions that are waiting for you. It only shows: it never stops the agent and never waits for an answer.
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Claude Code adds coupon codes and an admin page nobody asked for. The row above the prompt counts four decisions and one question. The pane lists them, shows how much work went off plan, filters them by kind, and the answered question moves to Settled." width="100%">
+</p>
+<p align="center"><sub>A real session, sped up. For the demo, the agent was told to add something extra.</sub></p>
+
+## What's new
+
+- **1.2.5 · See how much work went off plan.** One line in the pane adds up the tokens and minutes that went to work you did not ask for: `off plan: 12k of 240k tokens, 6 of 58 min`. Subagents count too. Tests don't: a test for the work you asked for is never extra.
+- **1.2.4 · A subagent's task is not your request.** When Claude hands work to a subagent and slips in something you never asked for, that is now listed as Claude's decision, not taken for your words. ([#8](https://github.com/codenotary/claude-code-decisions/pull/8))
+- **1.2.3 · Your answers stay yours.** What you picked in a question or wrote in the chat is no longer listed as the agent's decision. ([#7](https://github.com/codenotary/claude-code-decisions/pull/7))
 
 ## Install
 
@@ -35,47 +52,41 @@ claude plugin install decisions@claude-code-decisions
 
 ## What you see
 
-Here is an illustrative pane:
+**Needs you** is the list of things that wait for you: a decision, an approval, or something only you can do, such as a login or a key. Each one has three buttons:
 
-```
-decisions v1.2.2
-Turns are read by claude-haiku-5-5 [ Turn Haiku off ]
+- **Answer** quotes it in the prompt box, so you just type the reply.
+- **Explain** quotes it and adds "Explain what you mean."
+- **Dismiss** settles it without a word.
 
-Needs you (1)
-🙋 [needs you]  Approve adding STRIPE_SECRET_KEY to .env
-                [ Answer ] [ Explain ] [ Dismiss ]
+**Decided by Agent** is everything the agent settled by itself. The buttons above the list show one kind at a time:
 
-Decided by Agent (3)
+| | Kind | The agent… | For example |
+|---|---|---|---|
+| ⛔ | <code>off&nbsp;plan</code> | left the approved plan or your request: skipped, cut, added or reordered a step, changed the approach, or stopped early | Skipped the migration test: the test DB was not reachable. |
+| 🔀 | `choice` | picked one option among several, assumed something it could not check, or chose a default or a value | Used zod instead of yup for request validation. |
+| 🔍 | `review` | accepted, rejected or deferred findings from a code review, a test run, a linter or another agent's report | Deferred 3 lint warnings in legacy/ as out of scope. |
 
-[ All ] [ ⛔ off plan ] [ 🔀 choice ] [ 🔍 review ]
+An entry from a subagent ends with that subagent's description, so you know who did it.
 
-⛔ [off plan]   Skipped the migration test: the test DB was not reachable. — test-runner
+**The off plan line** says how many of the session's output tokens and minutes went to work you did not ask for. Read it as an estimate: Haiku names the steps and, when a step also did what you asked, how much of it was extra.
 
-🔀 [choice]     Used zod instead of yup for request validation.
+<details>
+<summary>What exactly the off plan line counts</summary>
 
-🔍 [review]     Deferred 3 lint warnings in legacy/ as out of scope.
+- Subagents are included. Time adds up the main session and every subagent, with running tools and waiting.
+- Tests do not count as extra, and a turn Haiku could not read is left out.
+- Extra steps count only once the list has an off plan entry.
+- The line is there only in Haiku mode.
 
-Settled (last 1)
-✅ [needs you]  Which Node version to target
-```
+</details>
 
-- **Needs you**: a decision, an answer, an approval, or something only you can do, such as a login, a key or access.
-  - **Answer** quotes the entry in the prompt box so you can reply.
-  - **Explain** adds "Explain what you mean." under the quote.
-  - **Dismiss** settles the entry.
-- **Decided by Agent**: what the agent settled without asking. The buttons above the list show one kind at a time. Each entry is marked with its kind:
-  - ⛔ `[off plan]`: it left the approved plan or your request. It skipped, cut, added or reordered a step, changed the approach, or stopped early.
-  - 🔀 `[choice]`: it picked one option among several, assumed something it could not check, or chose a default or a value.
-  - 🔍 `[review]`: it accepted, rejected or deferred findings from a code review, a test run, a linter or another agent's report.
-- **Settled**: the last ten needs that were answered or are no longer needed.
+**Settled** keeps the last ten needs that were answered or are no longer needed.
 
-An entry from a subagent ends with that subagent's description.
-
-## Why
+## Where it helps
 
 - **Subagents work out of sight.** Their reports are long, and the one line where they changed course is easy to miss.
 - **Plans drift quietly.** An approved plan is only useful if you know when it was not followed.
-- **Review gets faster.** You read a short list of decisions instead of the whole transcript.
+- **Reviews start with the right questions.** You read a short list of decisions instead of the whole transcript.
 
 ## How it finds decisions
 
@@ -87,7 +98,13 @@ There are two modes. Switch between them with **Read turns with Haiku** in `/con
 | Extra model calls | One short Haiku call per turn | None, but the agent spends some of its own tokens calling `record` |
 | Coverage | Catches decisions the agent didn't flag | The agent may leave out what it does not count as a decision, and a subagent without the tool records nothing |
 
-In Haiku mode, Haiku receives the turn's text and the tools it ran (the last 40,000 characters), your first request in the session, the latest approved plan, and the current list. It also receives the questions the agent asked with `AskUserQuestion` with your answers, and your last 20 answers and chat messages (each shortened, with the lines a chat message quotes with `>`, or else the end of the agent message it replies to), so that a choice you made is not listed as the agent's decision. Your answers are not shown in the pane.
+In Haiku mode, Haiku gets:
+
+- the turn's text, the tools it ran and what it wrote through them, such as file contents and shell commands (up to 40,000 characters);
+- your first request in the session, the latest approved plan and the current list;
+- the questions the agent asked with `AskUserQuestion` with your answers, and your last 20 answers and chat messages, each shortened. A chat message comes with the lines it quotes with `>`, or else with the end of the agent message it replies to.
+
+The last part keeps a choice you made out of the agent's list. Your answers are not shown in the pane.
 
 ## FAQ
 
@@ -146,4 +163,4 @@ MIT. See [LICENSE](LICENSE).
 
 ---
 
-If **decisions** caught something your agent didn't tell you, a ⭐ helps other people find it.
+<p align="center">If <b>decisions</b> caught something your agent didn't tell you, a ⭐ helps other people find it.</p>

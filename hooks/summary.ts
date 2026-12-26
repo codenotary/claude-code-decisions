@@ -12,27 +12,30 @@ const MAX_SIDE_CHARS = 400
 const MAX_TURN_ANSWER_CHARS = 4_000
 export const MAX_ANSWERS = 20
 
-export const SYSTEM = `You read one turn of a Claude Code session (the main session or one of its subagents) and pick out what the developer should see in a running summary beside the chat. Answer only with JSON of this shape: {"decisions":[{"kind":"plan|review|choice","text":"..."}],"needs":[{"text":"..."}],"resolved":[3]}
+export const SYSTEM = `You read one turn of a Claude Code session (the main session or one of its subagents) and pick out what the developer should see in a running summary beside the chat. Answer only with JSON of this shape: {"decisions":[{"kind":"plan|review|choice","text":"..."}],"extra":[{"step":4,"percent":30}],"needs":[{"text":"..."}],"resolved":[3]}
 
 decisions: what the agent settled on its own that the developer did not explicitly ask for and would want to know. kind is one of:
 - plan: it left the agreed plan or the developer's request: skipped, cut, added or reordered a step, changed the approach, stopped early, or did something the request did not cover.
 - review: it accepted, rejected, deferred or partly applied findings of a code review, a test run, a linter or another agent's report. Say which finding and what it did.
 - choice: it picked one option among several, assumed something it could not check, chose a default or a value, or settled an open question itself.
 Compare what the agent did (its text and the AGENT RAN lines) with the developer's request and the approved plan, when one is given: a step left out or an action the plan does not cover is a plan decision even when the agent does not say so.
-Leave out routine steps (reading files, running tests, fixing a mistake it just made), anything the developer explicitly asked for, plain results, and options it only proposes without acting on them.
+Tests are part of the work they test. A test file or a test nobody asked for is never a decision and never extra, even when the agent says it added it. This holds for tests only: a CI workflow, a benchmark, an example, a document or any other file nobody asked for is a plan decision and extra.
+Leave out routine steps (reading files, running tests, fixing a mistake it just made), anything the developer explicitly asked for, a problem outside the request that it reported and left alone, plain results, and options it only proposes without acting on them.
 A choice or instruction of the developer is never a decision of the agent, not even when a subagent or a later turn carries it out. You find them under "The developer's answers and instructions in this session", in DEVELOPER ANSWERED lines and in the answers an AskUserQuestion RETURNED line quotes.
 TASK FROM THE AGENT is the task the agent gave this subagent; it is not the developer's words.
-Judge a subagent's turn by the first case that applies:
+Judge each thing a subagent did separately, by the first case that applies:
 - It skipped or changed a step of its task: a plan decision.
 - A part of the developer's request or plan is not in its task: not a skipped step, leave it out.
 - It did something the developer asked for (first request, approved plan, answers): not a decision.
-- It did something the task says that the developer did not ask for: a plan decision.
+- Only its task asks for it, not the developer: a plan decision, though the subagent just followed its task.
+
+extra: the steps of this turn that hold the work behind a plan decision, one you give now or one already listed below: writing what the developer did not ask for, fixing it, checking it and reading only it needed, such as a look at a file before adding to it. A decision already listed still needs its steps here: the list holds decisions, extra holds the work done in this turn. Lines of one step carry the same number; WROTE is the text of its tool call. List a step once: its number (S4 is 4) and percent, how much of the step is that work, from 1 to 100. It is 100 only when nothing in the step was asked for. When a step also writes something that was asked for, compare the length of the two texts: 30 when about a third of what the agent wrote there is extra. Never count tests, the work behind a choice, the closing message to the developer, or an Agent call: the subagent's own turn counts that work. In a step that also ran other tools only those can be extra, and percent stays their share of the whole step. Give an empty list when there is no plan decision, when it added no work (something was skipped or cut), or when you are not sure.
 
 needs: what the agent says it needs from the developer: a decision, an answer, an approval, a review, or an action only they can take (a login, a key, access). Only when the turn says so or is clearly blocked on it. Not a passing offer such as "want me to also...?" unless the work waits on the answer.
 
 resolved: ids of the open needs listed below that this turn settles: the developer answered or did it, or the agent says it no longer needs it.
 
-Do not repeat an item already listed below. Each text is one short concrete sentence of at most 25 words (name the file, finding, step or option), written in the language the developer writes in. Most turns have nothing: then return empty lists.`
+Do not repeat a decision or a need already listed below. Each text is one short concrete sentence of at most 25 words (name the file, finding, step or option), written in the language the developer writes in. Most turns have nothing: then return empty lists.`
 
 export const RECORD = `Adds to the Decisions pane beside the chat, which shows the developer what you decided on your own and what you need from them. It only records: it asks the developer nothing and waits for nothing. Call it in any turn, yours or a subagent's, where one of these happens, together with your other tool calls when you can.
 
@@ -40,7 +43,7 @@ decisions: what you settled on your own that the developer did not explicitly as
 - plan: you left the agreed plan or the developer's request: skipped, cut, added or reordered a step, changed the approach, stopped early, or did something the request did not cover.
 - review: you accepted, rejected, deferred or partly applied findings of a code review, a test run, a linter or another agent's report. Say which finding and what you did.
 - choice: you picked one option among several, assumed something you could not check, chose a default or a value, or settled an open question yourself.
-Leave out routine steps (reading files, running tests, fixing your own mistake), anything the developer explicitly asked for, and plain results.
+Leave out routine steps (reading files, running tests, writing tests for what was asked, fixing your own mistake), anything the developer explicitly asked for, a problem outside the request that you reported and left alone, and plain results.
 A choice or instruction the developer gave, as an answer to AskUserQuestion or in the chat, is not your decision, not even when you or a subagent carry it out later.
 
 needs: what you need from the developer before the work can go on: a decision, an answer, an approval, a review, or an action only they can take (a login, a key, access). Record it when you ask for it.
@@ -79,21 +82,55 @@ export const SCHEMA = {
   required: ['decisions', 'needs', 'resolved'],
 }
 
+const STEP = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { step: { type: 'integer' }, percent: { type: 'integer' } },
+  required: ['step', 'percent'],
+}
+
+export const READ_SCHEMA = {
+  ...SCHEMA,
+  properties: { ...SCHEMA.properties, extra: { type: 'array', items: STEP } },
+  required: [...SCHEMA.required, 'extra'],
+}
+
 export type Found = {
   decisions: { kind: DecisionKind; text: string }[]
+  extra: { step: number; percent: number }[]
   needs: { text: string }[]
   resolved: number[]
 }
 
 type ToolUse = { tool: string; input: Record<string, unknown>; result?: unknown; text?: string; isError?: boolean }
-type Row = { role: 'user' | 'assistant'; text: string; toolUses?: readonly ToolUse[]; toolResults?: readonly unknown[] }
+export type Row = { role: 'user' | 'assistant'; text: string; toolUses?: readonly ToolUse[]; toolResults?: readonly unknown[] }
 
-const ARG_KEYS = ['description', 'file_path', 'command', 'pattern', 'url', 'path', 'query']
+const ARG_KEYS = ['description', 'file_path', 'notebook_path', 'command', 'pattern', 'url', 'path', 'query']
+const WRITTEN_KEYS = ['new_string', 'content', 'command', 'prompt', 'new_source']
+
+const firstString = (input: Record<string, unknown>, keys: readonly string[]) => keys.map(key => input[key]).find(value => typeof value === 'string')
 
 function toolLine(use: ToolUse): string {
-  const arg = ARG_KEYS.map(key => use.input[key]).find(value => typeof value === 'string')
+  const arg = firstString(use.input, ARG_KEYS)
 
-  return clip(typeof arg === 'string' ? `${use.tool}: ${arg}` : use.tool, MAX_TOOL_CHARS)
+  return clip(arg === undefined ? use.tool : `${use.tool}: ${arg}`, MAX_TOOL_CHARS)
+}
+
+const WROTE = 'WROTE: '
+
+const writtenIn = (uses: readonly ToolUse[]) => uses.map(use => clip(firstString(use.input, WRITTEN_KEYS) ?? '', MAX_TURN_CHARS)).filter(text => text !== '')
+
+/** The longest text each call may keep so that all of them together fit in `room`. */
+function shareOf(room: number, lengths: readonly number[]): number {
+  let left = room
+  const sorted = [...lengths].sort((a, b) => a - b)
+  for (const [i, length] of sorted.entries()) {
+    const each = Math.floor(left / (sorted.length - i))
+    if (length > each) return each
+    left -= length
+  }
+
+  return MAX_TURN_CHARS
 }
 
 type Asked = { questions?: readonly { question?: unknown }[] }
@@ -171,23 +208,28 @@ export function planFrom(rows: readonly Row[]): string {
   return plans.length === 0 ? '' : clip(plans.at(-1)!, MAX_PLAN_CHARS)
 }
 
-export function turnText(rows: readonly Row[], prompt: string, asker: 'DEVELOPER' | 'TASK FROM THE AGENT'): string {
-  const lines = rows
-    .filter(row => !(row.role === 'user' && (row.toolResults?.length ?? 0) > 0))
-    .flatMap(row => {
-      const said = row.text.trim() === '' ? [] : [`${row.role === 'user' ? asker : 'AGENT'}: ${row.text.trim()}`]
-      const ran = row.role === 'assistant' && (row.toolUses?.length ?? 0) > 0 ? [`AGENT RAN: ${row.toolUses!.map(toolLine).join('; ')}`] : []
-      const asked = (row.toolUses ?? []).filter(use => use.tool === 'AskUserQuestion').flatMap(askedLines)
-      return [...said, ...ran, ...asked]
-    })
-  if (!lines.some(line => line.startsWith('AGENT: '))) return ''
+export function turnText(rows: readonly Row[], prompt: string, asker: 'DEVELOPER' | 'TASK FROM THE AGENT', numbers: readonly number[] = []): string {
+  if (!rows.some(row => row.role === 'assistant' && row.text.trim() !== '')) return ''
   const opening = prompt.trim()
-  if (opening !== '' && !lines.some(line => line === `${asker}: ${opening}`)) {
-    lines.unshift(`${asker}: ${opening}`)
-  }
-  const all = lines.join('\n\n')
+  const linesWith = (each: number) => {
+    const lines = rows.flatMap((row, i) => {
+      if (row.role === 'user' && (row.toolResults?.length ?? 0) > 0) return []
+      const step = numbers[i] ? `S${numbers[i]} ` : ''
+      const uses = row.toolUses ?? []
+      const said = row.text.trim() === '' ? [] : [`${row.role === 'user' ? asker : `${step}AGENT`}: ${row.text.trim()}`]
+      const ran = uses.length > 0 ? [`${step}AGENT RAN: ${uses.map(toolLine).join('; ')}`] : []
+      const wrote = each > 0 ? writtenIn(uses).map(text => WROTE + clip(text, each)) : []
+      const asked = uses.filter(use => use.tool === 'AskUserQuestion').flatMap(askedLines)
+      return [...said, ...ran, ...wrote, ...asked]
+    })
+    if (opening !== '' && !lines.includes(`${asker}: ${opening}`)) lines.unshift(`${asker}: ${opening}`)
 
-  return all.length > MAX_TURN_CHARS ? all.slice(-MAX_TURN_CHARS) : all
+    return lines.join('\n\n')
+  }
+  const bare = linesWith(0)
+  const written = writtenIn(rows.flatMap(row => row.toolUses ?? []))
+
+  return bare.length > MAX_TURN_CHARS ? bare.slice(-MAX_TURN_CHARS) : linesWith(shareOf(MAX_TURN_CHARS - bare.length - written.length * (WROTE.length + 2), written.map(text => text.length)))
 }
 
 export function clip(text: string, max: number): string {
@@ -210,7 +252,7 @@ export function promptFor(turn: string, who: string, items: readonly SummaryItem
     `The developer's first request in this session:\n${ask === '' ? '(not known)' : ask}`,
     `The latest approved plan:\n${plan === '' ? '(none)' : plan}`,
     `The developer's answers and instructions in this session:\n${answers.length === 0 ? '(none)' : answers.join('\n')}`,
-    `This turn is from: ${who === '' ? 'the main session' : `a subagent, "${who}"`}`,
+    `This turn is from: ${who === '' ? 'the main session' : `a subagent, "${who}". The agent wrote its task: look for things in the task that the developer's request above does not ask for`}`,
     `Open needs (id: text):\n${open.length === 0 ? '(none)' : open.map(item => `${item.id}: ${item.text}`).join('\n')}`,
     `Decisions already listed:\n${recent.length === 0 ? '(none)' : recent.map(item => `- ${item.text}`).join('\n')}`,
     `The turn:\n${turn}`,
@@ -234,6 +276,7 @@ export function foundFrom(given: unknown): Found {
 
   return {
     decisions: (raw.decisions ?? []).filter(d => kinds.includes(d?.kind) && typeof d.text === 'string' && d.text.trim() !== ''),
+    extra: (raw.extra ?? []).filter(one => Number.isInteger(one?.step) && one.percent > 0),
     needs: (raw.needs ?? []).filter(n => typeof n?.text === 'string' && n.text.trim() !== ''),
     resolved: (raw.resolved ?? []).filter(id => Number.isInteger(id)),
   }
