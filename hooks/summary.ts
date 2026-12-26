@@ -12,7 +12,7 @@ const MAX_SIDE_CHARS = 400
 const MAX_TURN_ANSWER_CHARS = 4_000
 export const MAX_ANSWERS = 20
 
-export const SYSTEM = `You read one turn of a Claude Code session (the main session or one of its subagents) and pick out what the developer should see in a running summary beside the chat. Answer only with JSON of this shape: {"decisions":[{"kind":"plan|review|choice","text":"...","steps":[4,5]}],"needs":[{"text":"..."}],"resolved":[3]}
+export const SYSTEM = `You read one turn of a Claude Code session (the main session or one of its subagents) and pick out what the developer should see in a running summary beside the chat. Answer only with JSON of this shape: {"decisions":[{"kind":"plan|review|choice","text":"...","steps":[{"step":4,"part":30}]}],"needs":[{"text":"..."}],"resolved":[3]}
 
 decisions: what the agent settled on its own that the developer did not explicitly ask for and would want to know. kind is one of:
 - plan: it left the agreed plan or the developer's request: skipped, cut, added or reordered a step, changed the approach, stopped early, or did something the request did not cover.
@@ -22,13 +22,13 @@ Compare what the agent did (its text and the AGENT RAN lines) with the developer
 Leave out routine steps (reading files, running tests, fixing a mistake it just made), anything the developer explicitly asked for, plain results, and options it only proposes without acting on them.
 A choice or instruction of the developer is never a decision of the agent, not even when a subagent or a later turn carries it out. You find them under "The developer's answers and instructions in this session", in DEVELOPER ANSWERED lines and in the answers an AskUserQuestion RETURNED line quotes.
 TASK FROM THE AGENT is the task the agent gave this subagent; it is not the developer's words.
-Judge a subagent's turn by the first case that applies:
+Judge each thing a subagent did separately, by the first case that applies:
 - It skipped or changed a step of its task: a plan decision.
 - A part of the developer's request or plan is not in its task: not a skipped step, leave it out.
 - It did something the developer asked for (first request, approved plan, answers): not a decision.
-- It did something the task says that the developer did not ask for: a plan decision.
+- Only its task asks for it, not the developer: a plan decision, though the subagent just followed its task.
 
-steps, for a plan decision only: the numbers of the steps (S4 is 4) the agent would not have made at all without it. Lines of one step carry the same number. This is the work nobody asked for: writing it, testing it, fixing it and the reading only it needed. Leave out a step that also did what was asked. Give an empty list when it took no steps of its own (something was skipped, cut or not checked), when you are not sure, and for review and choice.
+steps, for a plan decision only: the steps that hold the work it added and the developer did not ask for: writing it, testing it, fixing it and reading only it needed, such as a look at a file before adding to it. Lines of one step carry the same number; WROTE is the text of its tool call. Give the number (S4 is 4) and part, how much of the step is that work, in percent: 100 when the agent would not have made the step without it, else its share of what the agent wrote there, such as 30 when the rest of the text did what was asked. When several decisions share a step, divide it between them. Leave out the closing message to the developer, and a step that starts a subagent: the subagent's own turn counts that work. Give an empty list when the decision added no work (something was skipped, cut or not checked), when you are not sure, and for review and choice.
 
 needs: what the agent says it needs from the developer: a decision, an answer, an approval, a review, or an action only they can take (a login, a key, access). Only when the turn says so or is clearly blocked on it. Not a passing offer such as "want me to also...?" unless the work waits on the answer.
 
@@ -82,6 +82,12 @@ export const SCHEMA = {
 }
 
 const { decisions } = SCHEMA.properties
+const STEP = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { step: { type: 'integer' }, part: { type: 'integer' } },
+  required: ['step', 'part'],
+}
 
 export const READ_SCHEMA = {
   ...SCHEMA,
@@ -91,7 +97,7 @@ export const READ_SCHEMA = {
       ...decisions,
       items: {
         ...decisions.items,
-        properties: { ...decisions.items.properties, steps: { type: 'array', items: { type: 'integer' } } },
+        properties: { ...decisions.items.properties, steps: { type: 'array', items: STEP } },
         required: [...decisions.items.required, 'steps'],
       },
     },
@@ -99,7 +105,7 @@ export const READ_SCHEMA = {
 }
 
 export type Found = {
-  decisions: { kind: DecisionKind; text: string; steps?: number[] }[]
+  decisions: { kind: DecisionKind; text: string; steps?: { step: number; part: number }[] }[]
   needs: { text: string }[]
   resolved: number[]
 }
@@ -113,6 +119,24 @@ function toolLine(use: ToolUse): string {
   const arg = ARG_KEYS.map(key => use.input[key]).find(value => typeof value === 'string')
 
   return clip(typeof arg === 'string' ? `${use.tool}: ${arg}` : use.tool, MAX_TOOL_CHARS)
+}
+
+const WROTE = 'WROTE: '
+const WRITTEN_KEYS = ['new_string', 'content', 'command', 'prompt']
+
+const writtenBy = (use: ToolUse) => clip(String(WRITTEN_KEYS.map(key => use.input[key]).find(value => typeof value === 'string') ?? ''), MAX_TURN_CHARS)
+
+/** The longest text each call may keep so that all of them together fit in `room`. */
+function shareOf(room: number, lengths: readonly number[]): number {
+  let left = room
+  const sorted = [...lengths].sort((a, b) => a - b)
+  for (const [i, length] of sorted.entries()) {
+    const each = Math.floor(left / (sorted.length - i))
+    if (length > each) return each
+    left -= length
+  }
+
+  return MAX_TURN_CHARS
 }
 
 type Asked = { questions?: readonly { question?: unknown }[] }
@@ -192,22 +216,26 @@ export function planFrom(rows: readonly Row[]): string {
 
 export function turnText(rows: readonly Row[], prompt: string, asker: 'DEVELOPER' | 'TASK FROM THE AGENT', numbers: readonly number[] = []): string {
   if (!rows.some(row => row.role === 'assistant' && row.text.trim() !== '')) return ''
-  const lines = rows
-    .flatMap((row, i) => {
+  const opening = prompt.trim()
+  const linesWith = (each: number) => {
+    const lines = rows.flatMap((row, i) => {
       if (row.role === 'user' && (row.toolResults?.length ?? 0) > 0) return []
       const step = numbers[i] ? `S${numbers[i]} ` : ''
+      const uses = row.toolUses ?? []
       const said = row.text.trim() === '' ? [] : [`${row.role === 'user' ? asker : `${step}AGENT`}: ${row.text.trim()}`]
-      const ran = row.role === 'assistant' && (row.toolUses?.length ?? 0) > 0 ? [`${step}AGENT RAN: ${row.toolUses!.map(toolLine).join('; ')}`] : []
-      const asked = (row.toolUses ?? []).filter(use => use.tool === 'AskUserQuestion').flatMap(askedLines)
-      return [...said, ...ran, ...asked]
+      const ran = uses.length > 0 ? [`${step}AGENT RAN: ${uses.map(toolLine).join('; ')}`] : []
+      const wrote = each > 0 ? uses.map(writtenBy).filter(text => text !== '').map(text => WROTE + clip(text, each)) : []
+      const asked = uses.filter(use => use.tool === 'AskUserQuestion').flatMap(askedLines)
+      return [...said, ...ran, ...wrote, ...asked]
     })
-  const opening = prompt.trim()
-  if (opening !== '' && !lines.some(line => line === `${asker}: ${opening}`)) {
-    lines.unshift(`${asker}: ${opening}`)
-  }
-  const all = lines.join('\n\n')
+    if (opening !== '' && !lines.includes(`${asker}: ${opening}`)) lines.unshift(`${asker}: ${opening}`)
 
-  return all.length > MAX_TURN_CHARS ? all.slice(-MAX_TURN_CHARS) : all
+    return lines.join('\n\n')
+  }
+  const bare = linesWith(0)
+  const written = rows.flatMap(row => row.toolUses ?? []).map(writtenBy).filter(text => text !== '')
+
+  return bare.length > MAX_TURN_CHARS ? bare.slice(-MAX_TURN_CHARS) : linesWith(shareOf(MAX_TURN_CHARS - bare.length - written.length * (WROTE.length + 2), written.map(text => text.length)))
 }
 
 export function clip(text: string, max: number): string {
@@ -230,7 +258,7 @@ export function promptFor(turn: string, who: string, items: readonly SummaryItem
     `The developer's first request in this session:\n${ask === '' ? '(not known)' : ask}`,
     `The latest approved plan:\n${plan === '' ? '(none)' : plan}`,
     `The developer's answers and instructions in this session:\n${answers.length === 0 ? '(none)' : answers.join('\n')}`,
-    `This turn is from: ${who === '' ? 'the main session' : `a subagent, "${who}"`}`,
+    `This turn is from: ${who === '' ? 'the main session' : `a subagent, "${who}". The agent wrote its task: look for things in the task that the developer's request above does not ask for`}`,
     `Open needs (id: text):\n${open.length === 0 ? '(none)' : open.map(item => `${item.id}: ${item.text}`).join('\n')}`,
     `Decisions already listed:\n${recent.length === 0 ? '(none)' : recent.map(item => `- ${item.text}`).join('\n')}`,
     `The turn:\n${turn}`,

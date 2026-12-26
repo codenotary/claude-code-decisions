@@ -36,18 +36,20 @@ export function costsOf(steps: readonly Step[], end: number): StepCost[] {
 }
 
 export function addTurn(work: Work, costs: readonly StepCost[], found: Found): Work {
-  const offPlan = new Set(found.decisions.filter(d => d.kind === 'plan').flatMap(d => d.steps ?? []))
-  const sum = (some: readonly StepCost[], key: keyof StepCost) => some.reduce((total, cost) => total + cost[key], 0)
-  const own = costs.filter((_, i) => offPlan.has(i + 1))
+  const named = found.decisions.filter(d => d.kind === 'plan').flatMap(d => d.steps ?? [])
+  const parts = costs.map((_, i) => Math.min(100, named.filter(one => one.step === i + 1).reduce((total, one) => total + one.part, 0)))
+  const all = (key: keyof StepCost) => costs.reduce((total, cost) => total + cost[key], 0)
+  const offPlan = (key: keyof StepCost) => Math.round(costs.reduce((total, cost, i) => total + (cost[key] * parts[i]!) / 100, 0))
 
   return {
-    tokens: work.tokens + sum(costs, 'tokens'),
-    ms: work.ms + sum(costs, 'ms'),
-    offPlanTokens: work.offPlanTokens + sum(own, 'tokens'),
-    offPlanMs: work.offPlanMs + sum(own, 'ms'),
+    tokens: work.tokens + all('tokens'),
+    ms: work.ms + all('ms'),
+    offPlanTokens: work.offPlanTokens + offPlan('tokens'),
+    offPlanMs: work.offPlanMs + offPlan('ms'),
   }
 }
 
-const percent = (part: number, whole: number) => (part > 0 && part / whole < 0.01 ? 'under 1%' : `${Math.round((100 * part) / Math.max(whole, 1))}%`)
+const short = (value: number) => String(value < 10 ? Math.round(value * 10) / 10 : Math.round(value))
+const tokens = (count: number) => (count < 1000 ? String(count) : count < 1_000_000 ? `${short(count / 1000)}k` : `${short(count / 1_000_000)}M`)
 
-export const shareLine = (work: Work) => `off plan: ${percent(work.offPlanTokens, work.tokens)} of tokens, ${percent(work.offPlanMs, work.ms)} of time`
+export const spentLine = (work: Work) => `off plan: ${tokens(work.offPlanTokens)} of ${tokens(work.tokens)} tokens, ${short(work.offPlanMs / 60_000)} of ${short(work.ms / 60_000)} min`

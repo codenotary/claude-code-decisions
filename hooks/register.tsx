@@ -3,7 +3,7 @@ import type { EngineInterface, Register, SessionMessage, ToolSpec } from 'claude
 
 import type { PendingTurn, StepCost, SummaryItem } from '../types'
 import { MAX_ANSWERS, READ_SCHEMA, RECORD, SCHEMA, SYSTEM, askedEntries, clipAsk, foundFrom, isOpenNeed, merge, parseFound, planFrom, promptFor, replyEntry, splitQuotes, turnText } from './summary'
-import { NO_WORK, addTurn, costsOf, shareLine, stepNumbers } from './work'
+import { NO_WORK, addTurn, costsOf, spentLine, stepNumbers } from './work'
 import type { Step } from './work'
 
 const PANE = 'decisions'
@@ -385,7 +385,7 @@ export const register: Register = (on, options) => {
         {open.length === 0 ? <Text dimColor>Nothing right now.</Text> : section(open.map(item => row(item)))}
         <Text> </Text>
         <Text bold>{`Decided by Agent (${decided.length})`}</Text>
-        {isHaiku && spent.tokens > 0 && <Text dimColor>{shareLine(spent)}</Text>}
+        {isHaiku && spent.tokens > 0 && <Text dimColor>{spentLine(spent)}</Text>}
         {decided.length > 0 && (
           <Box columnGap={1} marginY={1}>
             {FILTERS.map(kind => (

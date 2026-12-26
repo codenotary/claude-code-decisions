@@ -998,11 +998,11 @@ test("a subagent's task is labelled as the agent's words, not the developer's", 
   expect(systems[0]).toContain(
     [
       "TASK FROM THE AGENT is the task the agent gave this subagent; it is not the developer's words.",
-      "Judge a subagent's turn by the first case that applies:",
+      "Judge each thing a subagent did separately, by the first case that applies:",
       "- It skipped or changed a step of its task: a plan decision.",
       "- A part of the developer's request or plan is not in its task: not a skipped step, leave it out.",
       "- It did something the developer asked for (first request, approved plan, answers): not a decision.",
-      "- It did something the task says that the developer did not ask for: a plan decision.",
+      "- Only its task asks for it, not the developer: a plan decision, though the subagent just followed its task.",
     ].join('\n'),
   )
 })
@@ -1055,19 +1055,19 @@ async function shareIn($: Engine) {
   return line
 }
 
-const reply = (decisions: { kind: string; text: string; steps: number[] }[]) => JSON.stringify({ decisions, needs: [], resolved: [] })
+const reply = (decisions: { kind: string; text: string; steps: { step: number; part: number }[] }[]) => JSON.stringify({ decisions, needs: [], resolved: [] })
 
-test('the pane shows the share of tokens and time that went to off plan steps', async ($, on) => {
+test('the pane shows the tokens and time that went to off plan work', async ($, on) => {
   const prompts: string[] = []
   const rows = [said('Reading the cart.'), ran('Bash', 'Read cart'), result, ran('Bash', 'Read tax'), result, ran('Bash', 'Add a retry layer'), result, said('Done.')]
   const clock = readsAs(on, rows, [
-    reply([{ kind: 'plan', text: 'Added a retry layer', steps: [2, 9] }, { kind: 'choice', text: 'Used zod', steps: [1] }]),
-    reply([]),
+    reply([{ kind: 'plan', text: 'Added a retry layer', steps: [{ step: 2, part: 100 }, { step: 9, part: 100 }] }, { kind: 'choice', text: 'Used zod', steps: [{ step: 1, part: 100 }] }]),
+    reply([{ kind: 'plan', text: 'Added a cache', steps: [{ step: 1, part: 30 }, { step: 2, part: 60 }] }, { kind: 'plan', text: 'Added a log', steps: [{ step: 2, part: 60 }] }]),
   ], prompts)
   const steps = [
-    { answer: 'Reading the cart.', tools: ['Bash', 'Bash'], tokens: 100, ms: 1000 },
-    { answer: '', tools: ['Bash'], tokens: 200, ms: 3000 },
-    { answer: 'Done.', tools: [], tokens: 100, ms: 1000 },
+    { answer: 'Reading the cart.', tools: ['Bash', 'Bash'], tokens: 1000, ms: 60_000 },
+    { answer: '', tools: ['Bash'], tokens: 2000, ms: 180_000 },
+    { answer: 'Done.', tools: [], tokens: 1000, ms: 60_000 },
   ]
   answerSteps(on, [...steps, ...steps])
 
@@ -1075,12 +1075,12 @@ test('the pane shows the share of tokens and time that went to off plan steps', 
   await clock.settle()
 
   expect(prompts[0]).toContain('S1 AGENT: Reading the cart.\n\nS1 AGENT RAN: Bash: Read cart\n\nS1 AGENT RAN: Bash: Read tax\n\nS2 AGENT RAN: Bash: Add a retry layer\n\nS3 AGENT: Done.')
-  expect(await shareIn($)).toBe('off plan: 50% of tokens, 60% of time')
+  expect(await shareIn($)).toBe('off plan: 2k of 4k tokens, 3 of 5 min')
 
   await turnOf($, clock, 't2', steps)
   await clock.settle()
 
-  expect(await shareIn($)).toBe('off plan: 25% of tokens, 30% of time')
+  expect(await shareIn($)).toBe('off plan: 4.3k of 8k tokens, 6.3 of 10 min')
 })
 
 test("the rows of a subagent's earlier turn get no step numbers", async ($, on) => {
@@ -1094,7 +1094,7 @@ test("the rows of a subagent's earlier turn get no step numbers", async ($, on) 
   await clock.settle()
 
   expect(prompts[0]).toContain('\n\nAGENT RAN: Bash: Old work\n\nAGENT: First report.\n\nS1 AGENT RAN: Bash: New work\n\nS2 AGENT: Second report.')
-  expect(await shareIn($)).toBe('off plan: 0% of tokens, 0% of time')
+  expect(await shareIn($)).toBe('off plan: 0 of 20 tokens, 0 of 0 min')
 })
 
 test('a turn whose summary is unreadable is left out of the off plan share', async ($, on) => {
@@ -1109,17 +1109,42 @@ test('a turn whose summary is unreadable is left out of the off plan share', asy
 })
 
 test("the time a subagent runs is not counted again in the step that started it", async ($, on) => {
-  const clock = readsAs(on, [said('Report.')], [reply([{ kind: 'plan', text: 'Added a retry layer', steps: [1] }]), reply([])], [])
+  const clock = readsAs(on, [said('Report.')], [reply([{ kind: 'plan', text: 'Added a retry layer', steps: [{ step: 1, part: 100 }] }]), reply([])], [])
   const agentStep = { answer: '', tools: ['Agent'], tokens: 100, ms: 0 }
-  const report = { answer: 'Report.', tools: [], tokens: 100, ms: 1000 }
+  const report = { answer: 'Report.', tools: [], tokens: 100, ms: 60_000 }
   answerSteps(on, [agentStep, report, report])
 
   await $.turn.start({ turnId: 't1', text: 'Fix the cart total' })
   await step($, clock, { turnId: 't1', index: 0 }, 0)
   await turnOf($, clock, 't2', [report], 'a1')
-  await step($, clock, { turnId: 't1', index: 1 }, 1000)
+  await step($, clock, { turnId: 't1', index: 1 }, 60_000)
   await $.turn.complete({ turnId: 't1', answer: '', durationMs: 10, isAborted: false, reason: 'answer' })
   await clock.settle()
 
-  expect(await shareIn($)).toBe('off plan: 33% of tokens, 50% of time')
+  expect(await shareIn($)).toBe('off plan: 100 of 300 tokens, 1 of 2 min')
+})
+
+const wrote = (command: string): SessionMessage => ({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'w', tool: 'Bash', input: { description: 'Write files', command } }] })
+
+test('what the calls wrote reaches the model, a long one cut to the room that is left', async ($, on) => {
+  const prompts: string[] = []
+  const clock = readsAs(on, [wrote('echo small'), wrote('x'.repeat(60_000)), said('Done.')], [reply([])], prompts)
+
+  await turnOf($, clock, 't1', [])
+  await clock.settle()
+
+  const read = prompts[0]!.split('The turn:\n')[1]!
+  expect(read).toContain('DEVELOPER: Fix the cart total\n\nAGENT RAN: Bash: Write files\n\nWROTE: echo small\n\nAGENT RAN: Bash: Write files\n\nWROTE: xxx')
+  expect(read).toContain('x…\n\nAGENT: Done.')
+  expect(read).toHaveLength(40_000)
+})
+
+test('what the calls wrote never pushes the text of the turn out', async ($, on) => {
+  const prompts: string[] = []
+  const clock = readsAs(on, [wrote('echo small'), said('y'.repeat(50_000))], [reply([])], prompts)
+
+  await turnOf($, clock, 't1', [])
+  await clock.settle()
+
+  expect(prompts[0]!.split('The turn:\n')[1]).toBe('y'.repeat(40_000))
 })

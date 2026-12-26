@@ -46,7 +46,7 @@ Needs you (1)
                 [ Answer ] [ Explain ] [ Dismiss ]
 
 Decided by Agent (3)
-off plan: 5% of tokens, 10% of time
+off plan: 12k of 240k tokens, 6 of 58 min
 
 [ All ] [ ⛔ off plan ] [ 🔀 choice ] [ 🔍 review ]
 
@@ -68,7 +68,7 @@ Settled (last 1)
   - ⛔ `[off plan]`: it left the approved plan or your request. It skipped, cut, added or reordered a step, changed the approach, or stopped early.
   - 🔀 `[choice]`: it picked one option among several, assumed something it could not check, or chose a default or a value.
   - 🔍 `[review]`: it accepted, rejected or deferred findings from a code review, a test run, a linter or another agent's report.
-- **The off plan line**: the share of this session's output tokens and time, subagents included, that went to steps the agent would not have made without its off plan decisions. Time adds up the main session and every subagent, and includes running tools and waiting. Haiku picks the steps, so read it as an estimate. The line is there only in Haiku mode.
+- **The off plan line**: how many of this session's output tokens and minutes, subagents included, went to work you did not ask for. Time adds up the main session and every subagent, and includes running tools and waiting. Haiku names the steps and, when a step also did what you asked, how much of it was extra, so read the line as an estimate. The line is there only in Haiku mode.
 - **Settled**: the last ten needs that were answered or are no longer needed.
 
 An entry from a subagent ends with that subagent's description.
@@ -89,7 +89,7 @@ There are two modes. Switch between them with **Read turns with Haiku** in `/con
 | Extra model calls | One short Haiku call per turn | None, but the agent spends some of its own tokens calling `record` |
 | Coverage | Catches decisions the agent didn't flag | The agent may leave out what it does not count as a decision, and a subagent without the tool records nothing |
 
-In Haiku mode, Haiku receives the turn's text and the tools it ran (the last 40,000 characters), your first request in the session, the latest approved plan, and the current list. It also receives the questions the agent asked with `AskUserQuestion` with your answers, and your last 20 answers and chat messages (each shortened, with the lines a chat message quotes with `>`, or else the end of the agent message it replies to), so that a choice you made is not listed as the agent's decision. Your answers are not shown in the pane.
+In Haiku mode, Haiku receives the turn's text, the tools it ran and what it wrote through them, such as file contents and shell commands (up to 40,000 characters), your first request in the session, the latest approved plan, and the current list. It also receives the questions the agent asked with `AskUserQuestion` with your answers, and your last 20 answers and chat messages (each shortened, with the lines a chat message quotes with `>`, or else the end of the agent message it replies to), so that a choice you made is not listed as the agent's decision. Your answers are not shown in the pane.
 
 ## FAQ
 
