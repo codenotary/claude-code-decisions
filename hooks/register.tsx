@@ -68,7 +68,7 @@ async function classify($: EngineInterface, turn: string, who: string, replies: 
     system: SYSTEM,
     prompt: promptFor(turn, who, list, first, approved, replies),
     schema: READ_SCHEMA,
-    maxTokens: 2000,
+    maxTokens: 8000,
     timeoutMs: 90_000,
   })
   if (!answer.isAnswered) {
@@ -82,7 +82,7 @@ async function classify($: EngineInterface, turn: string, who: string, replies: 
     $.ui.log('decisions: the summary came back in an unreadable shape')
     return
   }
-  if (costs.length > 0) await update($, work, now => addTurn(now, costs, found), { lasts: 'transcript' })
+  if (costs.length > 0) await update($, work, now => addTurn(now, costs, found.extra), { lasts: 'transcript' })
   if (found.decisions.length + found.needs.length + found.resolved.length === 0) return
   await update($, items, now => merge(now, found, who), { lasts: 'transcript' })
 }
@@ -252,13 +252,10 @@ export const register: Register = (on, options) => {
   })
 
   if (isHaiku) on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) {
-      const last = await rowsOf($, { last: 1 })
-      turns.set(e.turnId, { uuid: last.at(-1)?.uuid, prompt: e.text, steps: [] })
-      if (e.text.trim() !== '') await update($, ask, now => (now === '' ? clipAsk(e.text) : now), { lasts: 'transcript' })
-    } else {
-      turns.set(e.turnId, { prompt: e.text, steps: [] })
-    }
+    const isMain = e.agentId === undefined
+    const last = isMain ? await rowsOf($, { last: 1 }) : []
+    turns.set(e.turnId, { uuid: last.at(-1)?.uuid, prompt: e.text, steps: [] })
+    if (isMain && e.text.trim() !== '') await update($, ask, now => (now === '' ? clipAsk(e.text) : now), { lasts: 'transcript' })
 
     return next(e)
   })
@@ -266,7 +263,8 @@ export const register: Register = (on, options) => {
   if (isHaiku) on('turn.step', async function* ($, e, next) {
     const at = await $.clock.now()
     const done = yield* next(e)
-    const until = done.toolUses.some(use => use.name === 'Agent') ? await $.clock.now() : undefined
+    const onlyAgents = done.toolUses.length > 0 && done.toolUses.every(use => use.name === 'Agent')
+    const until = onlyAgents ? await $.clock.now() : undefined
     turns.get(e.turnId)?.steps.push({ answer: done.answer, uses: done.toolUses.length, tokens: done.usage?.output_tokens ?? 0, at, until })
 
     return done
@@ -294,11 +292,15 @@ export const register: Register = (on, options) => {
     const prompt = started?.prompt ?? ''
     const asker = e.agentId === undefined ? 'DEVELOPER' : 'TASK FROM THE AGENT'
     const steps = started?.steps ?? []
-    let turn = turnText(rows, prompt, asker, stepNumbers(rows, steps))
-    if (turn === '' && e.agentId !== undefined) turn = turnText([{ role: 'assistant', text: e.answer }], prompt, asker)
+    const costs = costsOf(steps, end)
+    const textOf = (all: SessionMessage[]) => turnText(all, prompt, asker, stepNumbers(all, steps))
+    let turn = textOf(rows)
+    if (turn === '' && e.agentId !== undefined) turn = textOf([...rows, { role: 'assistant', text: e.answer, toolUses: [] }])
     if (turn !== '') {
-      await update($, pending, now => [...now, { id: (now.at(-1)?.id ?? 0) + 1, turn, who, answers: replies, costs: costsOf(steps, end) }])
+      await update($, pending, now => [...now, { id: (now.at(-1)?.id ?? 0) + 1, turn, who, answers: replies, costs }])
       readLater($)
+    } else if (costs.length > 0) {
+      await update($, work, now => addTurn(now, costs, []), { lasts: 'transcript' })
     }
 
     return answered

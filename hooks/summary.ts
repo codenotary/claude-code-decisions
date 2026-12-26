@@ -105,18 +105,20 @@ export type Found = {
 type ToolUse = { tool: string; input: Record<string, unknown>; result?: unknown; text?: string; isError?: boolean }
 export type Row = { role: 'user' | 'assistant'; text: string; toolUses?: readonly ToolUse[]; toolResults?: readonly unknown[] }
 
-const ARG_KEYS = ['description', 'file_path', 'command', 'pattern', 'url', 'path', 'query']
+const ARG_KEYS = ['description', 'file_path', 'notebook_path', 'command', 'pattern', 'url', 'path', 'query']
+const WRITTEN_KEYS = ['new_string', 'content', 'command', 'prompt', 'new_source']
+
+const firstString = (input: Record<string, unknown>, keys: readonly string[]) => keys.map(key => input[key]).find(value => typeof value === 'string')
 
 function toolLine(use: ToolUse): string {
-  const arg = ARG_KEYS.map(key => use.input[key]).find(value => typeof value === 'string')
+  const arg = firstString(use.input, ARG_KEYS)
 
-  return clip(typeof arg === 'string' ? `${use.tool}: ${arg}` : use.tool, MAX_TOOL_CHARS)
+  return clip(arg === undefined ? use.tool : `${use.tool}: ${arg}`, MAX_TOOL_CHARS)
 }
 
 const WROTE = 'WROTE: '
-const WRITTEN_KEYS = ['new_string', 'content', 'command', 'prompt']
 
-const writtenBy = (use: ToolUse) => clip(String(WRITTEN_KEYS.map(key => use.input[key]).find(value => typeof value === 'string') ?? ''), MAX_TURN_CHARS)
+const writtenIn = (uses: readonly ToolUse[]) => uses.map(use => clip(firstString(use.input, WRITTEN_KEYS) ?? '', MAX_TURN_CHARS)).filter(text => text !== '')
 
 /** The longest text each call may keep so that all of them together fit in `room`. */
 function shareOf(room: number, lengths: readonly number[]): number {
@@ -216,7 +218,7 @@ export function turnText(rows: readonly Row[], prompt: string, asker: 'DEVELOPER
       const uses = row.toolUses ?? []
       const said = row.text.trim() === '' ? [] : [`${row.role === 'user' ? asker : `${step}AGENT`}: ${row.text.trim()}`]
       const ran = uses.length > 0 ? [`${step}AGENT RAN: ${uses.map(toolLine).join('; ')}`] : []
-      const wrote = each > 0 ? uses.map(writtenBy).filter(text => text !== '').map(text => WROTE + clip(text, each)) : []
+      const wrote = each > 0 ? writtenIn(uses).map(text => WROTE + clip(text, each)) : []
       const asked = uses.filter(use => use.tool === 'AskUserQuestion').flatMap(askedLines)
       return [...said, ...ran, ...wrote, ...asked]
     })
@@ -225,7 +227,7 @@ export function turnText(rows: readonly Row[], prompt: string, asker: 'DEVELOPER
     return lines.join('\n\n')
   }
   const bare = linesWith(0)
-  const written = rows.flatMap(row => row.toolUses ?? []).map(writtenBy).filter(text => text !== '')
+  const written = writtenIn(rows.flatMap(row => row.toolUses ?? []))
 
   return bare.length > MAX_TURN_CHARS ? bare.slice(-MAX_TURN_CHARS) : linesWith(shareOf(MAX_TURN_CHARS - bare.length - written.length * (WROTE.length + 2), written.map(text => text.length)))
 }
@@ -274,7 +276,7 @@ export function foundFrom(given: unknown): Found {
 
   return {
     decisions: (raw.decisions ?? []).filter(d => kinds.includes(d?.kind) && typeof d.text === 'string' && d.text.trim() !== ''),
-    extra: raw.extra ?? [],
+    extra: (raw.extra ?? []).filter(one => Number.isInteger(one?.step) && one.percent > 0),
     needs: (raw.needs ?? []).filter(n => typeof n?.text === 'string' && n.text.trim() !== ''),
     resolved: (raw.resolved ?? []).filter(id => Number.isInteger(id)),
   }

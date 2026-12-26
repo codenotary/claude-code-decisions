@@ -1,7 +1,7 @@
 import type { StepCost, Work } from '../types'
 import type { Found, Row } from './summary'
 
-/** `until` is set on a step that starts a subagent: the subagent's own turn counts the time it runs. */
+/** `until` is set on a step that only starts subagents: their own turns count the time they run. */
 export type Step = { answer: string; uses: number; tokens: number; at: number; until?: number }
 
 export const NO_WORK: Work = { tokens: 0, ms: 0, offPlanTokens: 0, offPlanMs: 0 }
@@ -35,8 +35,8 @@ export function costsOf(steps: readonly Step[], end: number): StepCost[] {
   return steps.map(({ tokens, at, until }, i) => ({ tokens, ms: (until ?? steps[i + 1]?.at ?? end) - at }))
 }
 
-export function addTurn(work: Work, costs: readonly StepCost[], found: Found): Work {
-  const parts = costs.map((_, i) => Math.min(100, found.extra.filter(one => one.step === i + 1).reduce((total, one) => total + one.percent, 0)))
+export function addTurn(work: Work, costs: readonly StepCost[], extra: Found['extra']): Work {
+  const parts = costs.map((_, i) => Math.min(100, extra.filter(one => one.step === i + 1).reduce((total, one) => total + one.percent, 0)))
   const all = (key: keyof StepCost) => costs.reduce((total, cost) => total + cost[key], 0)
   const offPlan = (key: keyof StepCost) => Math.round(costs.reduce((total, cost, i) => total + (cost[key] * parts[i]!) / 100, 0))
 

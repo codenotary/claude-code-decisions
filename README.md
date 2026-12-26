@@ -68,7 +68,7 @@ Settled (last 1)
   - ⛔ `[off plan]`: it left the approved plan or your request. It skipped, cut, added or reordered a step, changed the approach, or stopped early.
   - 🔀 `[choice]`: it picked one option among several, assumed something it could not check, or chose a default or a value.
   - 🔍 `[review]`: it accepted, rejected or deferred findings from a code review, a test run, a linter or another agent's report.
-- **The off plan line**: how many of this session's output tokens and minutes, subagents included, went to work you did not ask for. Tests for the work you asked for do not count as extra. Time adds up the main session and every subagent, and includes running tools and waiting. Haiku names the steps and, when a step also did what you asked, how much of it was extra, so read the line as an estimate. The line is there only in Haiku mode.
+- **The off plan line**: how many of this session's output tokens and minutes, subagents included, went to work you did not ask for. Tests do not count as extra, and a turn Haiku could not read is left out. Time adds up the main session and every subagent, and includes running tools and waiting. Haiku names the steps and, when a step also did what you asked, how much of it was extra, so read the line as an estimate. The line is there only in Haiku mode.
 - **Settled**: the last ten needs that were answered or are no longer needed.
 
 An entry from a subagent ends with that subagent's description.
