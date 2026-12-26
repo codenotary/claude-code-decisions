@@ -8,11 +8,17 @@ export type SummaryItem = {
   isResolved: boolean
 }
 
+/** What one step of a turn took: the tokens the model wrote and the time until the next step. */
+export type StepCost = { tokens: number; ms: number }
+
+export type Work = { tokens: number; ms: number; offPlanTokens: number; offPlanMs: number }
+
 export type PendingTurn = {
   id: number
   turn: string
   who: string
   answers?: string[]
+  costs?: StepCost[]
 }
 
 declare module 'claude-code' {
@@ -24,6 +30,7 @@ declare module 'claude-code' {
       answers: string[]
       model: string
       pending: Shaped<PendingTurn[]>
+      work: Shaped<Work>
     }
   }
 }

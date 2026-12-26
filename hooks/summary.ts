@@ -12,7 +12,7 @@ const MAX_SIDE_CHARS = 400
 const MAX_TURN_ANSWER_CHARS = 4_000
 export const MAX_ANSWERS = 20
 
-export const SYSTEM = `You read one turn of a Claude Code session (the main session or one of its subagents) and pick out what the developer should see in a running summary beside the chat. Answer only with JSON of this shape: {"decisions":[{"kind":"plan|review|choice","text":"..."}],"needs":[{"text":"..."}],"resolved":[3]}
+export const SYSTEM = `You read one turn of a Claude Code session (the main session or one of its subagents) and pick out what the developer should see in a running summary beside the chat. Answer only with JSON of this shape: {"decisions":[{"kind":"plan|review|choice","text":"...","steps":[4,5]}],"needs":[{"text":"..."}],"resolved":[3]}
 
 decisions: what the agent settled on its own that the developer did not explicitly ask for and would want to know. kind is one of:
 - plan: it left the agreed plan or the developer's request: skipped, cut, added or reordered a step, changed the approach, stopped early, or did something the request did not cover.
@@ -27,6 +27,8 @@ Judge a subagent's turn by the first case that applies:
 - A part of the developer's request or plan is not in its task: not a skipped step, leave it out.
 - It did something the developer asked for (first request, approved plan, answers): not a decision.
 - It did something the task says that the developer did not ask for: a plan decision.
+
+steps, for a plan decision only: the numbers of the steps (S4 is 4) the agent would not have made at all without it. Lines of one step carry the same number. This is the work nobody asked for: writing it, testing it, fixing it and the reading only it needed. Leave out a step that also did what was asked. Give an empty list when it took no steps of its own (something was skipped, cut or not checked), when you are not sure, and for review and choice.
 
 needs: what the agent says it needs from the developer: a decision, an answer, an approval, a review, or an action only they can take (a login, a key, access). Only when the turn says so or is clearly blocked on it. Not a passing offer such as "want me to also...?" unless the work waits on the answer.
 
@@ -79,14 +81,31 @@ export const SCHEMA = {
   required: ['decisions', 'needs', 'resolved'],
 }
 
+const { decisions } = SCHEMA.properties
+
+export const READ_SCHEMA = {
+  ...SCHEMA,
+  properties: {
+    ...SCHEMA.properties,
+    decisions: {
+      ...decisions,
+      items: {
+        ...decisions.items,
+        properties: { ...decisions.items.properties, steps: { type: 'array', items: { type: 'integer' } } },
+        required: [...decisions.items.required, 'steps'],
+      },
+    },
+  },
+}
+
 export type Found = {
-  decisions: { kind: DecisionKind; text: string }[]
+  decisions: { kind: DecisionKind; text: string; steps?: number[] }[]
   needs: { text: string }[]
   resolved: number[]
 }
 
 type ToolUse = { tool: string; input: Record<string, unknown>; result?: unknown; text?: string; isError?: boolean }
-type Row = { role: 'user' | 'assistant'; text: string; toolUses?: readonly ToolUse[]; toolResults?: readonly unknown[] }
+export type Row = { role: 'user' | 'assistant'; text: string; toolUses?: readonly ToolUse[]; toolResults?: readonly unknown[] }
 
 const ARG_KEYS = ['description', 'file_path', 'command', 'pattern', 'url', 'path', 'query']
 
@@ -171,16 +190,17 @@ export function planFrom(rows: readonly Row[]): string {
   return plans.length === 0 ? '' : clip(plans.at(-1)!, MAX_PLAN_CHARS)
 }
 
-export function turnText(rows: readonly Row[], prompt: string, asker: 'DEVELOPER' | 'TASK FROM THE AGENT'): string {
+export function turnText(rows: readonly Row[], prompt: string, asker: 'DEVELOPER' | 'TASK FROM THE AGENT', numbers: readonly number[] = []): string {
+  if (!rows.some(row => row.role === 'assistant' && row.text.trim() !== '')) return ''
   const lines = rows
-    .filter(row => !(row.role === 'user' && (row.toolResults?.length ?? 0) > 0))
-    .flatMap(row => {
-      const said = row.text.trim() === '' ? [] : [`${row.role === 'user' ? asker : 'AGENT'}: ${row.text.trim()}`]
-      const ran = row.role === 'assistant' && (row.toolUses?.length ?? 0) > 0 ? [`AGENT RAN: ${row.toolUses!.map(toolLine).join('; ')}`] : []
+    .flatMap((row, i) => {
+      if (row.role === 'user' && (row.toolResults?.length ?? 0) > 0) return []
+      const step = numbers[i] ? `S${numbers[i]} ` : ''
+      const said = row.text.trim() === '' ? [] : [`${row.role === 'user' ? asker : `${step}AGENT`}: ${row.text.trim()}`]
+      const ran = row.role === 'assistant' && (row.toolUses?.length ?? 0) > 0 ? [`${step}AGENT RAN: ${row.toolUses!.map(toolLine).join('; ')}`] : []
       const asked = (row.toolUses ?? []).filter(use => use.tool === 'AskUserQuestion').flatMap(askedLines)
       return [...said, ...ran, ...asked]
     })
-  if (!lines.some(line => line.startsWith('AGENT: '))) return ''
   const opening = prompt.trim()
   if (opening !== '' && !lines.some(line => line === `${asker}: ${opening}`)) {
     lines.unshift(`${asker}: ${opening}`)
