@@ -36,8 +36,7 @@ export function costsOf(steps: readonly Step[], end: number): StepCost[] {
 }
 
 export function addTurn(work: Work, costs: readonly StepCost[], found: Found): Work {
-  const named = found.decisions.filter(d => d.kind === 'plan').flatMap(d => d.steps ?? [])
-  const parts = costs.map((_, i) => Math.min(100, named.filter(one => one.step === i + 1).reduce((total, one) => total + one.part, 0)))
+  const parts = costs.map((_, i) => Math.min(100, found.extra.filter(one => one.step === i + 1).reduce((total, one) => total + one.percent, 0)))
   const all = (key: keyof StepCost) => costs.reduce((total, cost) => total + cost[key], 0)
   const offPlan = (key: keyof StepCost) => Math.round(costs.reduce((total, cost, i) => total + (cost[key] * parts[i]!) / 100, 0))
 

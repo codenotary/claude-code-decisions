@@ -1055,14 +1055,14 @@ async function shareIn($: Engine) {
   return line
 }
 
-const reply = (decisions: { kind: string; text: string; steps: { step: number; part: number }[] }[]) => JSON.stringify({ decisions, needs: [], resolved: [] })
+const reply = (decisions: { kind: string; text: string }[], extra: { step: number; percent: number }[] = []) => JSON.stringify({ decisions, extra, needs: [], resolved: [] })
 
-test('the pane shows the tokens and time that went to off plan work', async ($, on) => {
+test('the pane shows the tokens and time that went to off plan work, also when its decision is already listed', async ($, on) => {
   const prompts: string[] = []
   const rows = [said('Reading the cart.'), ran('Bash', 'Read cart'), result, ran('Bash', 'Read tax'), result, ran('Bash', 'Add a retry layer'), result, said('Done.')]
   const clock = readsAs(on, rows, [
-    reply([{ kind: 'plan', text: 'Added a retry layer', steps: [{ step: 2, part: 100 }, { step: 9, part: 100 }] }, { kind: 'choice', text: 'Used zod', steps: [{ step: 1, part: 100 }] }]),
-    reply([{ kind: 'plan', text: 'Added a cache', steps: [{ step: 1, part: 30 }, { step: 2, part: 60 }] }, { kind: 'plan', text: 'Added a log', steps: [{ step: 2, part: 60 }] }]),
+    reply([{ kind: 'plan', text: 'Added a retry layer' }], [{ step: 2, percent: 100 }, { step: 9, percent: 100 }]),
+    reply([], [{ step: 1, percent: 30 }, { step: 2, percent: 60 }, { step: 2, percent: 60 }]),
   ], prompts)
   const steps = [
     { answer: 'Reading the cart.', tools: ['Bash', 'Bash'], tokens: 1000, ms: 60_000 },
@@ -1109,7 +1109,7 @@ test('a turn whose summary is unreadable is left out of the off plan share', asy
 })
 
 test("the time a subagent runs is not counted again in the step that started it", async ($, on) => {
-  const clock = readsAs(on, [said('Report.')], [reply([{ kind: 'plan', text: 'Added a retry layer', steps: [{ step: 1, part: 100 }] }]), reply([])], [])
+  const clock = readsAs(on, [said('Report.')], [reply([{ kind: 'plan', text: 'Added a retry layer' }], [{ step: 1, percent: 100 }]), reply([])], [])
   const agentStep = { answer: '', tools: ['Agent'], tokens: 100, ms: 0 }
   const report = { answer: 'Report.', tools: [], tokens: 100, ms: 60_000 }
   answerSteps(on, [agentStep, report, report])

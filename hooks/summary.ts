@@ -12,14 +12,15 @@ const MAX_SIDE_CHARS = 400
 const MAX_TURN_ANSWER_CHARS = 4_000
 export const MAX_ANSWERS = 20
 
-export const SYSTEM = `You read one turn of a Claude Code session (the main session or one of its subagents) and pick out what the developer should see in a running summary beside the chat. Answer only with JSON of this shape: {"decisions":[{"kind":"plan|review|choice","text":"...","steps":[{"step":4,"part":30}]}],"needs":[{"text":"..."}],"resolved":[3]}
+export const SYSTEM = `You read one turn of a Claude Code session (the main session or one of its subagents) and pick out what the developer should see in a running summary beside the chat. Answer only with JSON of this shape: {"decisions":[{"kind":"plan|review|choice","text":"..."}],"extra":[{"step":4,"percent":30}],"needs":[{"text":"..."}],"resolved":[3]}
 
 decisions: what the agent settled on its own that the developer did not explicitly ask for and would want to know. kind is one of:
 - plan: it left the agreed plan or the developer's request: skipped, cut, added or reordered a step, changed the approach, stopped early, or did something the request did not cover.
 - review: it accepted, rejected, deferred or partly applied findings of a code review, a test run, a linter or another agent's report. Say which finding and what it did.
 - choice: it picked one option among several, assumed something it could not check, chose a default or a value, or settled an open question itself.
 Compare what the agent did (its text and the AGENT RAN lines) with the developer's request and the approved plan, when one is given: a step left out or an action the plan does not cover is a plan decision even when the agent does not say so.
-Leave out routine steps (reading files, running tests, fixing a mistake it just made), anything the developer explicitly asked for, plain results, and options it only proposes without acting on them.
+Tests are part of the work they test. A test file or a test nobody asked for is never a decision and never extra, even when the agent says it added it. This holds for tests only: a CI workflow, a benchmark, an example, a document or any other file nobody asked for is a plan decision and extra.
+Leave out routine steps (reading files, running tests, fixing a mistake it just made), anything the developer explicitly asked for, a problem outside the request that it reported and left alone, plain results, and options it only proposes without acting on them.
 A choice or instruction of the developer is never a decision of the agent, not even when a subagent or a later turn carries it out. You find them under "The developer's answers and instructions in this session", in DEVELOPER ANSWERED lines and in the answers an AskUserQuestion RETURNED line quotes.
 TASK FROM THE AGENT is the task the agent gave this subagent; it is not the developer's words.
 Judge each thing a subagent did separately, by the first case that applies:
@@ -28,13 +29,13 @@ Judge each thing a subagent did separately, by the first case that applies:
 - It did something the developer asked for (first request, approved plan, answers): not a decision.
 - Only its task asks for it, not the developer: a plan decision, though the subagent just followed its task.
 
-steps, for a plan decision only: the steps that hold the work it added and the developer did not ask for: writing it, testing it, fixing it and reading only it needed, such as a look at a file before adding to it. Lines of one step carry the same number; WROTE is the text of its tool call. Give the number (S4 is 4) and part, how much of the step is that work, in percent: 100 when the agent would not have made the step without it, else its share of what the agent wrote there, such as 30 when the rest of the text did what was asked. When several decisions share a step, divide it between them. Leave out the closing message to the developer, and a step that starts a subagent: the subagent's own turn counts that work. Give an empty list when the decision added no work (something was skipped, cut or not checked), when you are not sure, and for review and choice.
+extra: the steps of this turn that hold the work behind a plan decision, one you give now or one already listed below: writing what the developer did not ask for, fixing it, checking it and reading only it needed, such as a look at a file before adding to it. A decision already listed still needs its steps here: the list holds decisions, extra holds the work done in this turn. Lines of one step carry the same number; WROTE is the text of its tool call. List a step once: its number (S4 is 4) and percent, how much of the step is that work, from 1 to 100. It is 100 only when nothing in the step was asked for. When a step also writes something that was asked for, compare the length of the two texts: 30 when about a third of what the agent wrote there is extra. Never count tests, the work behind a choice, the closing message to the developer, or a step that starts a subagent: the subagent's own turn counts that work. Give an empty list when there is no plan decision, when it added no work (something was skipped or cut), or when you are not sure.
 
 needs: what the agent says it needs from the developer: a decision, an answer, an approval, a review, or an action only they can take (a login, a key, access). Only when the turn says so or is clearly blocked on it. Not a passing offer such as "want me to also...?" unless the work waits on the answer.
 
 resolved: ids of the open needs listed below that this turn settles: the developer answered or did it, or the agent says it no longer needs it.
 
-Do not repeat an item already listed below. Each text is one short concrete sentence of at most 25 words (name the file, finding, step or option), written in the language the developer writes in. Most turns have nothing: then return empty lists.`
+Do not repeat a decision or a need already listed below. Each text is one short concrete sentence of at most 25 words (name the file, finding, step or option), written in the language the developer writes in. Most turns have nothing: then return empty lists.`
 
 export const RECORD = `Adds to the Decisions pane beside the chat, which shows the developer what you decided on your own and what you need from them. It only records: it asks the developer nothing and waits for nothing. Call it in any turn, yours or a subagent's, where one of these happens, together with your other tool calls when you can.
 
@@ -42,7 +43,7 @@ decisions: what you settled on your own that the developer did not explicitly as
 - plan: you left the agreed plan or the developer's request: skipped, cut, added or reordered a step, changed the approach, stopped early, or did something the request did not cover.
 - review: you accepted, rejected, deferred or partly applied findings of a code review, a test run, a linter or another agent's report. Say which finding and what you did.
 - choice: you picked one option among several, assumed something you could not check, chose a default or a value, or settled an open question yourself.
-Leave out routine steps (reading files, running tests, fixing your own mistake), anything the developer explicitly asked for, and plain results.
+Leave out routine steps (reading files, running tests, writing tests for what was asked, fixing your own mistake), anything the developer explicitly asked for, a problem outside the request that you reported and left alone, and plain results.
 A choice or instruction the developer gave, as an answer to AskUserQuestion or in the chat, is not your decision, not even when you or a subagent carry it out later.
 
 needs: what you need from the developer before the work can go on: a decision, an answer, an approval, a review, or an action only they can take (a login, a key, access). Record it when you ask for it.
@@ -81,31 +82,22 @@ export const SCHEMA = {
   required: ['decisions', 'needs', 'resolved'],
 }
 
-const { decisions } = SCHEMA.properties
 const STEP = {
   type: 'object',
   additionalProperties: false,
-  properties: { step: { type: 'integer' }, part: { type: 'integer' } },
-  required: ['step', 'part'],
+  properties: { step: { type: 'integer' }, percent: { type: 'integer' } },
+  required: ['step', 'percent'],
 }
 
 export const READ_SCHEMA = {
   ...SCHEMA,
-  properties: {
-    ...SCHEMA.properties,
-    decisions: {
-      ...decisions,
-      items: {
-        ...decisions.items,
-        properties: { ...decisions.items.properties, steps: { type: 'array', items: STEP } },
-        required: [...decisions.items.required, 'steps'],
-      },
-    },
-  },
+  properties: { ...SCHEMA.properties, extra: { type: 'array', items: STEP } },
+  required: [...SCHEMA.required, 'extra'],
 }
 
 export type Found = {
-  decisions: { kind: DecisionKind; text: string; steps?: { step: number; part: number }[] }[]
+  decisions: { kind: DecisionKind; text: string }[]
+  extra: { step: number; percent: number }[]
   needs: { text: string }[]
   resolved: number[]
 }
@@ -282,6 +274,7 @@ export function foundFrom(given: unknown): Found {
 
   return {
     decisions: (raw.decisions ?? []).filter(d => kinds.includes(d?.kind) && typeof d.text === 'string' && d.text.trim() !== ''),
+    extra: raw.extra ?? [],
     needs: (raw.needs ?? []).filter(n => typeof n?.text === 'string' && n.text.trim() !== ''),
     resolved: (raw.resolved ?? []).filter(id => Number.isInteger(id)),
   }
