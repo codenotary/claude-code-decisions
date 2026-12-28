@@ -349,7 +349,7 @@ export const register: Register = (on, options) => {
           <Text dimColor>{`[${KIND[item.kind].label}]`}</Text>
         </Box>
         <Box flexGrow={1} flexShrink={1} flexDirection="column">
-          <Text dimColor={isSettled}>{`${item.text}${item.who === '' ? '' : ` — ${item.who}`}`}</Text>
+          <Text dimColor={isSettled || item.isIgnored}>{`${item.text}${item.who === '' ? '' : ` — ${item.who}`}`}</Text>
           {isOpenNeed(item) && (
             <Box columnGap={1}>
               <Button key={`answer-${item.id}`} label="Answer" onPress={() => appendQuote($, item)} />
@@ -361,9 +361,14 @@ export const register: Register = (on, options) => {
               />
             </Box>
           )}
-          {item.kind !== 'need' && (
-            <Box>
+          {item.kind !== 'need' && !item.isIgnored && (
+            <Box columnGap={1}>
               <Button key={`ask-${item.id}`} label="Ask" onPress={() => appendQuote($, item)} />
+              <Button
+                key={`ignore-${item.id}`}
+                label="Ignore"
+                onPress={() => update($, items, now => now.map(one => (one.id === item.id ? { ...one, isIgnored: true } : one)), { lasts: 'transcript' })}
+              />
             </Box>
           )}
         </Box>

@@ -6,6 +6,7 @@ export type SummaryItem = {
   text: string
   who: string
   isResolved: boolean
+  isIgnored?: boolean
 }
 
 /** What one step of a turn took: the tokens the model wrote and the time until the next step. */

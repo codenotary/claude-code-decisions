@@ -23,6 +23,7 @@ In a long session, Claude Code and its subagents make dozens of small calls on t
 
 ## What's new
 
+- **1.2.7 · Ignore a decision.** Every entry under Decided by Agent now has an **Ignore** button next to **Ask**. Pressing it hides both buttons and greys out the entry text, so you see which entries you have already read.
 - **1.2.6 · Ask about a decision.** Every entry under Decided by Agent now has an **Ask** button. It quotes the entry in the prompt box, so you just type your question.
 - **1.2.5 · See how much work went off plan.** One line in the pane adds up the tokens and minutes that went to work you did not ask for: `off plan: 12k of 240k tokens, 6 of 58 min`. Subagents count too. Tests don't: a test for the work you asked for is never extra.
 - **1.2.4 · A subagent's task is not your request.** When Claude hands work to a subagent and slips in something you never asked for, that is now listed as Claude's decision, not taken for your words. ([#8](https://github.com/codenotary/claude-code-decisions/pull/8))
@@ -70,6 +71,8 @@ claude plugin install decisions@claude-code-decisions
 An entry from a subagent ends with that subagent's description, so you know who did it.
 
 **Ask** under an entry quotes it in the prompt box, so you just type your question. A quote of a subagent's entry starts with that subagent's description.
+
+**Ignore** under an entry hides its Ask and Ignore buttons and greys out its text, so you can see which entries you have already read.
 
 **The off plan line** says how many of the session's output tokens and minutes went to work you did not ask for. Read it as an estimate: Haiku names the steps and, when a step also did what you asked, how much of it was extra.
 

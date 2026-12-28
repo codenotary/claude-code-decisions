@@ -589,6 +589,43 @@ test('every decision offers Ask, which quotes it in the prompt box', async ($, o
   await pane.unmount()
 })
 
+test('every decision offers Ignore, which hides Ask and Ignore and keeps the entry', async ($, on) => {
+  const clock = engine(on, [
+    {
+      decisions: [
+        { kind: 'plan', text: 'Skipped the coupon step' },
+        { kind: 'review', text: 'Rejected two lint findings as noise' },
+      ],
+      needs: [{ text: 'Add the Stripe key to .env' }],
+      resolved: [],
+    },
+  ], [])
+  const writes: object[] = []
+  on('state.set', { plugin: 'decisions', key: 'items' }, (_, e, next) => {
+    writes.push(e)
+    return next(e)
+  })
+
+  await turn($, 't1')
+  await clock.settle()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await pane.find({ key: 'ignore-1' }))?.props.label).toBe('Ignore')
+  expect(await pane.find({ key: 'ignore-3' })).toBeUndefined()
+
+  expect((await pane.find({ type: 'Text', text: /Skipped the coupon step/ }))?.props.dimColor).toBeFalsy()
+  await pane.press({ key: 'ignore-1' })
+  expect(writes.at(-1)).toMatchObject({ lasts: 'transcript', value: { value: [{ id: 1, isIgnored: true }, { id: 2 }, { id: 3 }] } })
+  expect(await pane.find({ key: 'ask-1' })).toBeUndefined()
+  expect(await pane.find({ key: 'ignore-1' })).toBeUndefined()
+  expect((await pane.find({ type: 'Text', text: /Skipped the coupon step/ }))?.props.dimColor).toBe(true)
+  expect((await pane.find({ type: 'Text', text: /Rejected two lint findings/ }))?.props.dimColor).toBeFalsy()
+  expect((await pane.find({ type: 'Text', text: /^Decided by Agent/ }))?.text).toBe('Decided by Agent (2)')
+  expect((await pane.find({ key: 'ask-2' }))?.props.label).toBe('Ask')
+  expect((await pane.find({ key: 'ignore-2' }))?.props.label).toBe('Ignore')
+  await pane.unmount()
+})
+
 test("a quote of a subagent's entry names the subagent, or says Subagent without a description", async ($, on) => {
   const clock = engine(on, [
     { decisions: [{ kind: 'review', text: 'Rejected two lint findings as noise' }], needs: [{ text: 'Pick the retry count' }], resolved: [] },
